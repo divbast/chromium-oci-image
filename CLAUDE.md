@@ -56,7 +56,7 @@ this project's one record of LLM involvement.
 | Seccomp | **`chromium-seccomp.json`**, required: Docker's default profile, as divbast/ci pins it, plus one rule that allows `clone`, `unshare` and `chroot` |
 | Root filesystem | **read-only** |
 | User | uid/gid **65532**, never root |
-| tmpfs required | exactly one: `/tmp`, `noexec,nosuid,nodev`; the suite gives it 256 MiB until its size is measured |
+| tmpfs required | exactly one: `/tmp`, **2 GiB**, `noexec,nosuid,nodev`, which the suite gives every container |
 | Writable | `/tmp` alone. No volume |
 | Shell, package manager | **none** |
 | `HOME` | under `/tmp`: Chromium's crash handler keeps its database there, and Chromium stops at start when it cannot |

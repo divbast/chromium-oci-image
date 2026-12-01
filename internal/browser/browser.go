@@ -157,6 +157,11 @@ func argv(bin string, o options.Options, profile, proxyAddr string) []string {
 		bin,
 		"--disable-gpu",
 		"--disable-dev-shm-usage",
+		// The HTTP cache lives in the profile, on /tmp, and Chromium sizes
+		// it from the free space it sees: a session in the default
+		// context, as pyppeteer opens pages, took about 150 MiB of /tmp
+		// on a page of large images. 32 MiB holds it to about half that
+		"--disk-cache-size=33554432",
 		"--disable-crash-reporter",
 		"--no-first-run",
 		"--disable-quic",

@@ -215,6 +215,7 @@ func TestArgvHeadless(t *testing.T) {
 		"--headless",
 		"--disable-gpu",
 		"--disable-dev-shm-usage",
+		"--disk-cache-size=33554432",
 		"--disable-crash-reporter",
 		"--no-first-run",
 		"--disable-quic",

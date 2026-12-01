@@ -13,10 +13,10 @@ import (
 	"github.com/divbast/ci/harness"
 )
 
-// tmpfsSize is the size of /tmp every container here gets: Chromium's
-// profile and, through --disable-dev-shm-usage, its shared memory live
+// tmpfsSize is the size of /tmp every container here gets, the size the
+// contract asks for: Chromium's profiles, with their disk caches, live
 // there.
-const tmpfsSize = "256m"
+const tmpfsSize = "2g"
 
 // chromium is Debian's Chromium binary, as the image ships it.
 const chromium = "/usr/lib/chromium/chromium"
