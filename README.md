@@ -90,6 +90,23 @@ docker run --rm --entrypoint /usr/local/bin/divbast-chromium \
   ghcr.io/divbast/chromium:latest seccomp-profile > chromium-seccomp.json
 ```
 
+Newer images also say which commit of this repository they were built
+from, in the label `org.opencontainers.image.revision`; older images
+carry no such label. Read it from an image you have pulled, then fetch
+the profile from that commit:
+
+```bash
+docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' \
+  ghcr.io/divbast/chromium:latest
+podman image inspect --format '{{ index .Labels "org.opencontainers.image.revision" }}' \
+  ghcr.io/divbast/chromium:latest
+```
+
+The profile is then at
+`https://raw.githubusercontent.com/divbast/chromium-oci-image/<revision>/chromium-seccomp.json`,
+with the label's value in place of `<revision>`. Printing it from the
+image, as above, needs no network and works with every image.
+
 Print it again when you move to a new image: a new image can come with a
 new profile, when Docker's default profile changes. The host's kernel must
 also allow user namespaces, which the outer layer is made of.
