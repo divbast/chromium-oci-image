@@ -377,7 +377,14 @@ func leftovers(ctx context.Context, out *probekit.Output, args []string) error {
 	if err != nil || secs < 1 {
 		return fmt.Errorf("want a whole number of seconds above 0, not %q", args[0])
 	}
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(secs)*time.Second)
+	checkLeftovers(ctx, out, time.Duration(secs)*time.Second)
+	return nil
+}
+
+// checkLeftovers records what is left, once nothing is, or once within
+// has passed.
+func checkLeftovers(ctx context.Context, out *probekit.Output, within time.Duration) {
+	ctx, cancel := context.WithTimeout(ctx, within)
 	defer cancel()
 	t := time.NewTicker(100 * time.Millisecond)
 	defer t.Stop()
@@ -385,7 +392,7 @@ func leftovers(ctx context.Context, out *probekit.Output, args []string) error {
 		f := findLeftovers()
 		if f.clean() || ctx.Err() != nil {
 			f.record(out)
-			return nil
+			return
 		}
 		select {
 		case <-t.C:

@@ -237,15 +237,18 @@ func (c *client) WaitEvent(ctx context.Context, from int, match func(message) bo
 }
 
 // Ended waits for the connection to end, and returns the close status
-// the launcher sent, -1 for none.
-func (c *client) Ended(ctx context.Context) (websocket.StatusCode, error) {
+// the launcher sent, -1 for none, and its reason.
+func (c *client) Ended(ctx context.Context) (status websocket.StatusCode, reason string, err error) {
 	select {
 	case <-c.done:
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		return websocket.CloseStatus(c.readErr), nil
+		if ce, ok := errors.AsType[websocket.CloseError](c.readErr); ok {
+			return ce.Code, ce.Reason, nil
+		}
+		return -1, "", nil
 	case <-ctx.Done():
-		return 0, ctx.Err()
+		return 0, "", ctx.Err()
 	}
 }
 

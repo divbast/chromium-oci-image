@@ -129,9 +129,11 @@ func (l *launcher) start(ctx context.Context, o options.Options, s settings.Sett
 		}
 		env = append(env, "DISPLAY=:"+strconv.Itoa(b.display), "XAUTHORITY="+auth)
 	}
-	// Chromium's log lines go to the container's log unchanged, where the
-	// boot check and the suite read each renderer's sandbox line. They
-	// can name the pages Chromium loads
+	// Chromium's log lines go to the container's log unchanged. They can
+	// name the pages Chromium loads. A session's Chromium logs at its
+	// default level, which leaves out each renderer's sandbox line: the
+	// boot check reads that line once, from a Chromium of its own, and the
+	// acceptance suite checks every renderer's sandbox in /proc instead
 	// The first page is blank, rather than the search engine's start
 	// page, which Chromium would load
 	b.proc, err = supervise.Start(append(argv(l.bin, o, profile, proxyAddr), "about:blank"), env, os.Stderr, os.Stderr)

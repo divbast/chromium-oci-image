@@ -130,6 +130,68 @@ with no capabilities, no new privileges, a read-only root and uid 65532:
   stops it at a different point, so the test checks only what both
   have in common
 
+The other tests run the launcher, `divbast-chromium serve`, with the
+profile, and connect to it the way changedetection.io's two clients do.
+A second container serves the test pages, and acts as an HTTP proxy and
+a SOCKS5 proxy. The two containers share a network with no route out.
+A small test program, run inside the launcher's container, speaks the
+Chrome DevTools Protocol and reads `/proc` for what only the inside can
+see.
+
+- Connections:
+  - `TestPlaywrightStyleSession` and `TestPyppeteerStyleSession`: a
+    client connects as Playwright does, with compression, or as
+    pyppeteer does, without it. It opens a page, loads a test page,
+    takes a screenshot of the whole page and runs JavaScript in it
+  - `TestOptionRefused` and `TestBadValueRefused`: an option the
+    launcher does not take, or a value out of range, is refused with
+    400. The answer and the one log line name the option, never its
+    value, and no browser starts
+  - `TestTokenMissing`, `TestTokenWrong` and `TestTokenFileCR`: a
+    missing or wrong token is refused with 401, and no log line holds a
+    token. A token file that ends in one `\r\n` works; a token with a
+    stray `\r` stops the launcher at start, in one line
+  - `TestTimeoutEndsSession`: with `timeout=3000`, the launcher closes
+    the connection after 3 s with a normal close that names the
+    timeout, stops its browser and logs one line
+- The sandbox and the display:
+  - `TestEveryRendererSandboxed`: every renderer is in a process and a
+    user namespace of its own, with its own seccomp-bpf filters on top
+    of the container's, as `/proc` shows
+  - `TestHeadfulByEnv` and `TestHeadfulByOption`: with
+    `CHROME_HEADFUL=true`, or `headful=true` in the URL, Chromium draws
+    on an Xvfb of its own. The Xvfb listens on no TCP port, and it lets
+    in only a client that has the connection's cookie
+- The egress filter:
+  - `TestPrivateAddressRefused`: a page cannot reach an address off the
+    public internet: not directly, by a name, by a redirect, as an image
+    or through a browser context's proxy. A proxy in the URL at such an
+    address is refused with 400
+  - `TestAllowRestrictedLetsThrough`: with
+    `ALLOW_IANA_RESTRICTED_ADDRESSES=true`, each of those gets through
+  - `TestChainedProxyByURL` and `TestChainedProxyByCDP`: an HTTP or
+    SOCKS5 proxy named in the URL, or by a browser context, gets every
+    request. A context's bypass list sends the hosts it names direct,
+    and the filter still checks them
+- Limits, crashes and stopping:
+  - `TestQueue`, `TestQueueTimeout` and `TestDropExcess`: past
+    `MAX_CONCURRENT_CHROME_PROCESSES`, a connection waits for a free
+    slot, or is refused with 503 and `Retry-After` once
+    `CONNECTION_QUEUE_TIMEOUT` passes, or at once with
+    `DROP_EXCESS_CONNECTIONS=true`
+  - `TestCrashedBrowserLeavesNothing`: when one connection's renderers
+    and browser are killed, its client is told, its slot is freed and
+    another connection carries on. Once all are closed, no process,
+    zombie or profile is left
+  - `TestFiftyConnectionsLeaveNothing`: after 50 connections, some with
+    a window, nothing is left: no Chromium, Xvfb, zombie, profile or X
+    lock file
+  - `TestSIGTERMWithOpenSessions`: on SIGTERM with connections open, the
+    launcher closes them, stops every browser, and exits 0
+  - `TestHealthFailureLines`: `divbast-chromium health` prints nothing
+    when healthy. When the launcher is not running, or its last browser
+    could not start, it prints one line and exits 1
+
 ## The pipeline
 
 Three workflows, each a short caller of divbast/ci's reusable workflow of

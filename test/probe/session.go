@@ -25,6 +25,10 @@ import (
 // sessionWithin bounds one session subcommand.
 const sessionWithin = 3 * time.Minute
 
+// endedWithin bounds the ended step's wait for the launcher to close the
+// connection.
+const endedWithin = 30 * time.Second
+
 // privateTitle is the title of the private listener's page.
 const privateTitle = "divbast private page"
 
@@ -64,6 +68,10 @@ const (
 //	crash               kill this connection's renderers, then its
 //	                    browser: the page reports its crash, and the
 //	                    connection ends
+//	ended:C|R           the launcher closes the connection within
+//	                    endedWithin, with status C and reason R
+//	gone                within endedWithin, nothing a session leaves is
+//	                    left, as the leftovers subcommand checks
 //	hold:F              make /tmp/F.held, then hold the connection open
 //	                    until /tmp/F exists, and see it still answers
 //
@@ -190,6 +198,18 @@ func (s *sessionRun) run(ctx context.Context, name, value string) bool {
 	case "crash":
 		s.crash(ctx)
 		return false
+	case "ended":
+		want, reason, _ := strings.Cut(value, "|")
+		wctx, cancel := context.WithTimeout(ctx, endedWithin)
+		defer cancel()
+		status, got, err := s.c.Ended(wctx)
+		out.Record(err == nil, "the launcher ends the connection within "+endedWithin.String(), "closed", fmt.Sprint(err))
+		out.Equal("the connection's close status", want, strconv.Itoa(int(status)))
+		out.Equal("the connection's close reason", reason, got)
+		return err == nil
+	case "gone":
+		// Before this end closes: what is gone, the launcher stopped
+		checkLeftovers(ctx, out, endedWithin)
 	case "hold":
 		path := "/tmp/" + filepath.Base(value)
 		if err := os.WriteFile(path+".held", nil, 0o600); err != nil {
@@ -251,7 +271,7 @@ func (s *sessionRun) crash(ctx context.Context) {
 	})
 	out.Record(err == nil, "the page reports its renderer crashed", "Inspector.targetCrashed", fmt.Sprint(err))
 	_ = syscall.Kill(own[0].pid, syscall.SIGKILL)
-	status, err := s.c.Ended(wctx)
+	status, _, err := s.c.Ended(wctx)
 	out.Record(err == nil, "the connection ends once the browser is killed", "closed by the launcher",
 		fmt.Sprintf("close status %d, %v", status, err))
 }
