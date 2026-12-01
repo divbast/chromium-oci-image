@@ -55,12 +55,18 @@ func TestSIGTERMWithOpenSessions(t *testing.T) {
 	harness.Equal(checks, "it never says stopping took too long", 0, len(l.logLines(t, "stopping took longer")))
 }
 
+// failuresBeforeUnhealthy is how many browser starts in a row must fail
+// before the launcher counts as unhealthy, as the launcher's own
+// constant says.
+const failuresBeforeUnhealthy = 3
+
 // TestHealthFailureLines runs the shipped health probe where it must
 // fail, and holds each failure to one line on stderr, with nothing on
 // stdout and exit 1: in a container whose PID 1 is not the launcher, so
-// nothing answers on the status port; and in a launcher whose last
-// browser could not start, as when /tmp is full. Before /tmp fills, the
-// same launcher is healthy, and its probe prints nothing.
+// nothing answers on the status port; and in a launcher whose last 3
+// browsers in a row could not start, as when /tmp is full. Before /tmp
+// fills, and after 1 or 2 starts failed, the same launcher is healthy,
+// and its probe prints nothing.
 func TestHealthFailureLines(t *testing.T) {
 	t.Parallel()
 	l := launch(t, launchSpec{fixture: true, env: map[string]string{"CHROME_START_TIMEOUT": "10"}})
@@ -88,10 +94,14 @@ func TestHealthFailureLines(t *testing.T) {
 	health(l.c, "after a browser started", 0, "")
 
 	harness.RunAppRecords(t, l.p, "fill")
+	for i := 1; i < failuresBeforeUnhealthy; i++ {
+		l.handshake(t, tokenQuery(""), 502, "The browser could not be started.")
+		health(l.c, fmt.Sprintf("after %d browsers in a row could not start", i), 0, "")
+	}
 	l.handshake(t, tokenQuery(""), 502, "The browser could not be started.")
-	health(l.c, "after a browser could not start", 1,
-		"divbast-chromium: unhealthy: the last Chromium start failed: the container's log says why")
-	checks.True("the log says why", len(l.logLines(t, "refused a connection from 127.0.0.1: its browser could not be started: ")) == 1, "")
+	health(l.c, "after 3 browsers in a row could not start", 1,
+		"divbast-chromium: unhealthy: the last 3 Chromium starts failed: the container's log says why")
+	checks.True("the log says why, once for each", len(l.logLines(t, "refused a connection from 127.0.0.1: its browser could not be started: ")) == failuresBeforeUnhealthy, "")
 }
 
 // TestTimeoutEndsSession connects with timeout=10000 and opens a page:

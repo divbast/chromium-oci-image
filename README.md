@@ -576,16 +576,26 @@ the log as holding the addresses your clients visit.
 ## Health
 
 `divbast-chromium health`, run inside the container, asks the launcher's
-status endpoint on 127.0.0.1:3001 within 3 seconds, and runs
-`chromium --version`. It prints nothing and exits 0 when the launcher
-answers, its last Chromium start worked, and the Chromium on disk is the
-one the launcher started with. Otherwise it exits 1 with one line, such
-as:
+status endpoint on 127.0.0.1:3001 within 3 seconds, runs
+`chromium --version`, and reads the container's socket tables. It
+prints nothing and exits 0 when all of these hold:
 
-    divbast-chromium: unhealthy: the last Chromium start failed: the container's log says why
+- the launcher answers;
+- fewer than 3 Chromium starts in a row have failed. One or two failed
+  starts, as for a client that asked for something Chromium could not
+  do, leave the launcher healthy; the third in a row makes it unhealthy,
+  and the next start that works makes it healthy again;
+- the Chromium on disk is the one the launcher started with;
+- port 3000 is listened on, on every address.
 
-A failed start is often a full `/tmp`, or a seccomp profile that is
-missing or out of date.
+Otherwise it exits 1 with one line, such as:
+
+    divbast-chromium: unhealthy: the last 3 Chromium starts failed: the container's log says why
+
+Starts that keep failing are often a full `/tmp`, or a seccomp profile
+that is missing or out of date. When the launcher's own check at start
+finds no sandbox, it stops at once, with its one line in the log, and
+nothing answers the health check.
 
 The image's `HEALTHCHECK` runs it every 30 seconds, with a timeout of 10
 seconds, a start period of 60 seconds and 3 retries; Docker reads it.

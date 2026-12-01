@@ -280,7 +280,7 @@ func TestHandshakeStatusCodes(t *testing.T) {
 			}
 			wantStatus := status.Report{Chromium: version, LastStart: "ok"}
 			if c.fail != nil {
-				wantStatus.LastStart = "failed"
+				wantStatus.LastStart, wantStatus.FailedInARow = "failed", 1
 			}
 			if got := st.Report(); got != wantStatus {
 				t.Errorf("status %+v, want %+v", got, wantStatus)
@@ -427,12 +427,23 @@ func TestSIGTERMStopsAll(t *testing.T) { //nolint:paralleltest // it sends SIGTE
 }
 
 // TestHealthLines: health is silent and exits 0 when the launcher is
-// healthy, and prints one line and exits 1 when it is not.
+// healthy, as it still is after status.FailuresBeforeUnhealthy-1 starts
+// failed in a row, or once a start goes well after more; and prints one
+// line and exits 1 when it is not, as after that many failed in a row.
 func TestHealthLines(t *testing.T) {
 	t.Parallel()
-	st := status.New(version)
-	srv := httptest.NewServer(st.Handler())
-	t.Cleanup(srv.Close)
+	serve := func(failed int, thenOK bool) string {
+		st := status.New(version)
+		for range failed {
+			st.Started(errors.New("start timed out"))
+		}
+		if thenOK {
+			st.Started(nil)
+		}
+		srv := httptest.NewServer(st.Handler())
+		t.Cleanup(srv.Close)
+		return srv.URL + "/healthz"
+	}
 	proc := t.TempDir()
 	if err := os.Mkdir(filepath.Join(proc, "net"), 0o700); err != nil {
 		t.Fatal(err)
@@ -446,7 +457,13 @@ func TestHealthLines(t *testing.T) {
 		name, url, want string
 		code            int
 	}{
-		{"healthy", srv.URL + "/healthz", "", 0},
+		{"healthy", serve(0, false), "", 0},
+		{"2 starts failed", serve(status.FailuresBeforeUnhealthy-1, false), "", 0},
+		{
+			"3 starts failed", serve(status.FailuresBeforeUnhealthy, false),
+			"divbast-chromium: unhealthy: the last 3 Chromium starts failed: the container's log says why", 1,
+		},
+		{"a start after 3 failed", serve(status.FailuresBeforeUnhealthy, true), "", 0},
 		{"no launcher", "http://127.0.0.1:1/healthz", "divbast-chromium: unhealthy: the launcher's status endpoint did not answer: ", 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {

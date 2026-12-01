@@ -62,6 +62,7 @@ this project's one record of LLM involvement.
 | `HOME` | under `/tmp`: Chromium's crash handler keeps its database there, and Chromium stops at start when it cannot |
 | Port | **3000**, CDP over a websocket, on every address, with `token=` |
 | Status endpoint | **127.0.0.1:3001**, loopback alone, for `divbast-chromium health`; nothing else listens |
+| Healthy | the status endpoint answers; fewer than **3** Chromium starts in a row failed (`status.FailuresBeforeUnhealthy`; a start that works resets the count); the Chromium on disk is the one the launcher read at boot; 3000 listened on, on every address. A failed boot check stops the launcher |
 | Token | `CHROMIUM_TOKEN_FILE` or `CHROMIUM_TOKEN`, **at least 32 characters**, required |
 | Stop | SIGTERM or SIGINT: every connection closed, every Chromium stopped, exit 0, within **8 s** |
 | Browser grace | **3 s** after SIGTERM, for Chromium and its Xvfb together, then SIGKILL to both groups |

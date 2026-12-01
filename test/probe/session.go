@@ -308,11 +308,11 @@ func (s *sessionRun) blocked(ctx context.Context, target string) {
 	out.Record(err == nil && strings.HasPrefix(text, blockedPage), "the page shows Chromium's blocked-page error, and nothing of "+target,
 		blockedPage, fmt.Sprintf("%.200q, %v", text, err))
 
-	if _, err := s.p.Goto(ctx, start); err != nil {
+	if _, err = s.p.Goto(ctx, start); err != nil {
 		out.Record(false, "the page goes back to "+start, "loaded", err.Error())
 		return
 	}
-	if _, err := s.p.Eval(ctx, "location.href = "+strconv.Quote(target)); err != nil {
+	if _, err = s.p.Eval(ctx, "location.href = "+strconv.Quote(target)); err != nil {
 		out.Record(false, "the page's script sets location.href", "run", err.Error())
 		return
 	}

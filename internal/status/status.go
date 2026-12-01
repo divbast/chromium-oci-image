@@ -3,8 +3,9 @@
 
 // Package status is the launcher's health: what its status endpoint on
 // loopback reports, and the check divbast-chromium health makes of it.
-// The endpoint reports the Chromium version the launcher read at boot and
-// how its last Chromium start went, and nothing a client sent.
+// The endpoint reports the Chromium version the launcher read at boot,
+// how its last Chromium start went and how many failed in a row, and
+// nothing a client sent.
 package status
 
 import (
@@ -30,9 +31,19 @@ type Report struct {
 	// Chromium is the version the launcher read at boot.
 	Chromium string `json:"chromium"`
 	// LastStart is how the last Chromium start went: ok or failed. The
-	// boot check is the first start.
+	// boot check is the first start: when it fails, the launcher stops,
+	// and nothing answers.
 	LastStart string `json:"last_start"`
+	// FailedInARow is how many starts have failed since the last that
+	// went well.
+	FailedInARow int `json:"failed_in_a_row,omitempty"`
 }
+
+// FailuresBeforeUnhealthy is how many Chromium starts in a row must fail
+// before the launcher counts as unhealthy. One failed start, as for a
+// client's bad window size or a moment's lack of room in /tmp, is no
+// reason for an engine to restart the container; several in a row are.
+const FailuresBeforeUnhealthy = 3
 
 // What Report.LastStart holds.
 const (
@@ -43,7 +54,9 @@ const (
 // Status is the launcher's status.
 type Status struct {
 	version string
-	failed  atomic.Bool
+	// failedInARow counts the starts that failed since the last that
+	// went well
+	failedInARow atomic.Int64
 }
 
 // New is the status of a launcher that read version at boot, and whose
@@ -52,23 +65,35 @@ func New(version string) *Status {
 	return &Status{version: version}
 }
 
-// Started records how a Chromium start went: nil for one that did.
+// Started records how a Chromium start went: nil for one that did,
+// which sets the count of failures in a row back to 0.
 func (s *Status) Started(err error) {
-	s.failed.Store(err != nil)
+	if err == nil {
+		s.failedInARow.Store(0)
+		return
+	}
+	s.failedInARow.Add(1)
 }
 
 // Report is the status now.
 func (s *Status) Report() Report {
-	r := Report{Chromium: s.version, LastStart: startOK}
-	if s.failed.Load() {
+	r := Report{Chromium: s.version, LastStart: startOK, FailedInARow: int(s.failedInARow.Load())}
+	if r.FailedInARow > 0 {
 		r.LastStart = startFailed
 	}
 	return r
 }
 
+// healthy reports whether r is a launcher whose starts still work: fewer
+// than FailuresBeforeUnhealthy have failed in a row.
+func (r Report) healthy() bool {
+	return r.FailedInARow < FailuresBeforeUnhealthy
+}
+
 // Handler serves the status endpoint: GET or HEAD on /healthz answers the
-// Report, 200 while the last start went well and 503 once one failed.
-// Anything else is an empty 404.
+// Report, 200 until FailuresBeforeUnhealthy starts have failed in a row
+// and 503 from then on, until one goes well. Anything else is an empty
+// 404.
 func (s *Status) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/healthz" || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
@@ -83,7 +108,7 @@ func (s *Status) Handler() http.Handler {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		code := http.StatusOK
-		if rep.LastStart != startOK {
+		if !rep.healthy() {
 			code = http.StatusServiceUnavailable
 		}
 		w.WriteHeader(code)
@@ -113,7 +138,8 @@ const askWithin = 3 * time.Second
 const unhealthy = "divbast-chromium: unhealthy: "
 
 // Check returns nil when the launcher is healthy: its status endpoint
-// answers, its last Chromium start went well, the version it read at boot
+// answers, fewer than FailuresBeforeUnhealthy Chromium starts have failed
+// in a row, the version it read at boot
 // is the image's Chromium's, and its port is listened on, on every
 // address. It never starts a browser. Otherwise its error is one line
 // saying what is wrong, the first thing found.
@@ -122,8 +148,8 @@ func Check(ctx context.Context, p Probe) error {
 	if err != nil {
 		return errors.New(unhealthy + "the launcher's status endpoint did not answer: " + err.Error())
 	}
-	if rep.LastStart != startOK {
-		return errors.New(unhealthy + "the last Chromium start failed: the container's log says why")
+	if !rep.healthy() {
+		return fmt.Errorf(unhealthy+"the last %d Chromium starts failed: the container's log says why", rep.FailedInARow)
 	}
 	v, err := p.Version(ctx)
 	if err != nil {

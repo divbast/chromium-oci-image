@@ -30,30 +30,39 @@ func get(t *testing.T, h http.Handler, method, path string) (code int, body stri
 	return rec.Code, string(b)
 }
 
-// TestHandler: /healthz reports the version and the last start, 200
-// while it went well and 503 once one failed; anything else is an
-// empty 404.
+// TestHandler: /healthz reports the version, how the last start went and
+// how many failed in a row: 200 until FailuresBeforeUnhealthy have
+// failed in a row, 503 from then on, and 200 again once one starts;
+// anything else is an empty 404.
 func TestHandler(t *testing.T) {
 	t.Parallel()
 	s := New(version)
-	code, body := get(t, s.Handler(), http.MethodGet, "/healthz")
-	var r Report
-	if err := json.Unmarshal([]byte(body), &r); err != nil || code != http.StatusOK ||
-		r != (Report{Chromium: version, LastStart: "ok"}) {
-		t.Errorf("GET /healthz = %d %q, want 200 with the version and ok", code, body)
+	want := func(what string, code int, r Report) {
+		t.Helper()
+		gotCode, body := get(t, s.Handler(), http.MethodGet, "/healthz")
+		var got Report
+		if err := json.Unmarshal([]byte(body), &got); err != nil || gotCode != code || got != r {
+			t.Errorf("%s: GET /healthz = %d %q, want %d %+v", what, gotCode, body, code, r)
+		}
+		if strings.Contains(body, "DevTools") {
+			t.Errorf("%s: the status carries the error: %q", what, body)
+		}
 	}
-	s.Started(errors.New("Chromium ended before it opened its DevTools port"))
-	code, body = get(t, s.Handler(), http.MethodGet, "/healthz")
-	if err := json.Unmarshal([]byte(body), &r); err != nil || code != http.StatusServiceUnavailable ||
-		r != (Report{Chromium: version, LastStart: "failed"}) {
-		t.Errorf("GET /healthz = %d %q, want 503 with the version and failed", code, body)
-	}
-	if strings.Contains(body, "DevTools") {
-		t.Errorf("the status carries the error: %q", body)
-	}
+	want("at boot", http.StatusOK, Report{Chromium: version, LastStart: "ok"})
+	fail := func() { s.Started(errors.New("Chromium ended before it opened its DevTools port")) }
+	fail()
+	want("after 1 failure", http.StatusOK, Report{Chromium: version, LastStart: "failed", FailedInARow: 1})
+	fail()
+	want("after 2 failures", http.StatusOK, Report{Chromium: version, LastStart: "failed", FailedInARow: 2})
+	fail()
+	want("after 3 failures", http.StatusServiceUnavailable, Report{Chromium: version, LastStart: "failed", FailedInARow: 3})
 	s.Started(nil)
+	want("after a start, once 3 failed", http.StatusOK, Report{Chromium: version, LastStart: "ok"})
+	fail()
+	fail()
+	want("2 failures after the reset", http.StatusOK, Report{Chromium: version, LastStart: "failed", FailedInARow: 2})
 	if code, _ := get(t, s.Handler(), http.MethodHead, "/healthz"); code != http.StatusOK {
-		t.Errorf("HEAD /healthz = %d after a start went well, want 200", code)
+		t.Errorf("HEAD /healthz = %d, want 200", code)
 	}
 	for _, c := range []struct{ method, path string }{
 		{http.MethodGet, "/"},
@@ -123,8 +132,16 @@ func probe(t *testing.T, s *Status, imageVersion, proc string) Probe {
 // launcher to none.
 func TestCheck(t *testing.T) {
 	t.Parallel()
-	failed := New(version)
-	failed.Started(errors.New("start timed out"))
+	failedTimes := func(n int) *Status {
+		st := New(version)
+		for range n {
+			st.Started(errors.New("start timed out"))
+		}
+		return st
+	}
+	reset := failedTimes(FailuresBeforeUnhealthy)
+	reset.Started(nil)
+	reset.Started(errors.New("start timed out"))
 	const prefix = "divbast-chromium: unhealthy: "
 	for _, c := range []struct {
 		name    string
@@ -136,7 +153,9 @@ func TestCheck(t *testing.T) {
 		{"healthy on both families", New(version), version, procWith(t, anyV6, ""), ""},
 		{"healthy on IPv4 alone", New(version), version, procWith(t, "-", anyV4), ""},
 		{"no status endpoint", nil, version, procWith(t, anyV6, ""), prefix + "the launcher's status endpoint did not answer: "},
-		{"last start failed", failed, version, procWith(t, anyV6, ""), prefix + "the last Chromium start failed: the container's log says why"},
+		{"2 starts failed", failedTimes(FailuresBeforeUnhealthy - 1), version, procWith(t, anyV6, ""), ""},
+		{"3 starts failed", failedTimes(FailuresBeforeUnhealthy), version, procWith(t, anyV6, ""), prefix + "the last 3 Chromium starts failed: the container's log says why"},
+		{"a start after 3 failed resets", reset, version, procWith(t, anyV6, ""), ""},
 		{"version unread", New(version), "", procWith(t, anyV6, ""), prefix + "Chromium's version could not be read: chromium --version printed nothing"},
 		{"version differs", New(version), "157.0.1.2", procWith(t, anyV6, ""), prefix + "the launcher runs Chromium 156.0.8078.114, but the image holds Chromium 157.0.1.2: restart the container"},
 		{"nothing on 3000", New(version), version, procWith(t, other, ""), prefix + "nothing listens on port 3000"},
