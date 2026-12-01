@@ -487,9 +487,13 @@ func (p *fakeHTTPProxy) serve(t *testing.T, l net.Listener, backendAddr string) 
 }
 
 // fakeSOCKS5 is an upstream SOCKS5 proxy on loopback that wants
-// user name and password authentication.
+// user name and password authentication, or, with noAuth, takes a client
+// that offers no authentication at all, and picks that. It records the
+// methods each client offers.
 type fakeSOCKS5 struct {
+	noAuth  bool
 	mu      sync.Mutex
+	offered [][]byte
 	creds   []string
 	targets []string
 }
@@ -524,7 +528,19 @@ func (p *fakeSOCKS5) handshake(c net.Conn) error {
 		return errors.New("greeting")
 	}
 	methods := make([]byte, buf[1])
-	if _, err := io.ReadFull(c, methods); err != nil || !slices.Contains(methods, 2) {
+	if _, err := io.ReadFull(c, methods); err != nil {
+		return err
+	}
+	p.mu.Lock()
+	p.offered = append(p.offered, methods)
+	p.mu.Unlock()
+	if p.noAuth && slices.Contains(methods, 0) {
+		if _, err := c.Write([]byte{5, 0}); err != nil {
+			return err
+		}
+		return p.request(c, buf)
+	}
+	if !slices.Contains(methods, 2) {
 		_, _ = c.Write([]byte{5, 0xff})
 		return errors.New("no user/password method offered")
 	}
@@ -555,6 +571,11 @@ func (p *fakeSOCKS5) handshake(c net.Conn) error {
 	if _, err := c.Write([]byte{1, 0}); err != nil {
 		return err
 	}
+	return p.request(c, buf)
+}
+
+// request reads a SOCKS5 CONNECT and answers it.
+func (p *fakeSOCKS5) request(c net.Conn, buf []byte) error {
 	if _, err := io.ReadFull(c, buf[:4]); err != nil || buf[0] != 5 || buf[1] != 1 {
 		return errors.New("request")
 	}

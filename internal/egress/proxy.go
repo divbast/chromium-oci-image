@@ -670,9 +670,13 @@ const (
 // socks5Connect asks a SOCKS5 proxy to connect to host:port, giving a
 // name as a name, for the proxy to resolve.
 func socks5Connect(c net.Conn, host string, port uint16, creds *url.Userinfo) error {
-	// Both ways are offered, a login or none: a proxy that picks a login
-	// when there is none is told, and the client is asked for one
-	greeting := []byte{socksVersion, 2, socksNoAuth, socksUserPass}
+	// A login is offered only when the client sent one, so a proxy that
+	// takes none is never told of one. A proxy that wants a login refuses
+	// the greeting without one, and the client is asked for one
+	greeting := []byte{socksVersion, 1, socksNoAuth}
+	if creds != nil {
+		greeting = []byte{socksVersion, 2, socksNoAuth, socksUserPass}
+	}
 	if _, err := c.Write(greeting); err != nil {
 		return err
 	}
@@ -692,6 +696,12 @@ func socks5Connect(c net.Conn, host string, port uint16, creds *url.Userinfo) er
 		if err := socksUserPassAuth(c, creds); err != nil {
 			return err
 		}
+	case socksNoMethod:
+		if creds == nil {
+			// Offered no login, it wants one: ask the client for it
+			return loginError("the proxy wants a user name and password")
+		}
+		return proxyError("the proxy accepts none of the offered ways to sign in")
 	default:
 		return proxyError("the proxy accepts none of the offered ways to sign in")
 	}

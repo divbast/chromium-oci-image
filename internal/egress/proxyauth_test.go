@@ -240,3 +240,65 @@ func TestNoLoginWithoutProxy(t *testing.T) {
 		t.Errorf("bypassed GET with a login: %d %q", resp.status, body)
 	}
 }
+
+// TestSOCKS5OffersLoginOnlyWhenHeld holds the methods the filter offers a
+// SOCKS5 proxy to the login it has: no authentication alone without
+// one, so a proxy that takes none is never told of a login, and both
+// with one, no authentication first. A proxy that takes no
+// authentication works either way, and is sent no user name or password
+// when it picks none; a proxy that wants a login, offered none, refuses,
+// and the client gets the filter's 407, then gets through with the login.
+func TestSOCKS5OffersLoginOnlyWhenHeld(t *testing.T) {
+	t.Parallel()
+	setup := func(t *testing.T, noAuth bool) (string, *fakeSOCKS5) {
+		t.Helper()
+		b := backend(t)
+		pl := listen(t)
+		p := &fakeSOCKS5{noAuth: noAuth}
+		go p.serve(t, pl, hostOf(t, b))
+		r := resolver(map[string][]string{"proxy.example": {publicIP}})
+		d := &testDialer{routes: map[string]string{publicIP + ":1080": pl.Addr().String()}}
+		return start(t, false, "socks5://proxy.example:1080", r, d, &logLines{}), p
+	}
+	offered := func(p *fakeSOCKS5) [][]byte {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return slices.Clone(p.offered)
+	}
+	creds := func(p *fakeSOCKS5) []string {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return slices.Clone(p.creds)
+	}
+
+	t.Run("a proxy that takes no login, without a login, then with one", func(t *testing.T) {
+		t.Parallel()
+		addr, p := setup(t, true)
+		for _, header := range []string{"", goodLogin} {
+			if _, _, a := connectWith(t, addr, "site.example:443", header); a.status != http.StatusOK {
+				t.Errorf("CONNECT with %q answered %d, want 200", header, a.status)
+			}
+		}
+		if got, want := offered(p), [][]byte{{0}, {0, 2}}; !slices.EqualFunc(got, want, slices.Equal) {
+			t.Errorf("the filter offered %v, want %v", got, want)
+		}
+		if got := creds(p); len(got) != 0 {
+			t.Errorf("the proxy was sent a login it did not ask for: %q", got)
+		}
+	})
+	t.Run("a proxy that wants a login, with one, then without", func(t *testing.T) {
+		t.Parallel()
+		addr, p := setup(t, false)
+		if _, _, a := connectWith(t, addr, "site.example:443", goodLogin); a.status != http.StatusOK {
+			t.Errorf("CONNECT with the login answered %d, want 200", a.status)
+		}
+		_, _, a := connectWith(t, addr, "site.example:443", "")
+		wantChallenge(t, "CONNECT with no login", a)
+		if got, want := offered(p), [][]byte{{0, 2}, {0}}; !slices.EqualFunc(got, want, slices.Equal) {
+			t.Errorf("the filter offered %v, want %v", got, want)
+		}
+		if got := creds(p); !slices.Equal(got, []string{"user:pa:ss"}) {
+			t.Errorf("the proxy saw %q", got)
+		}
+	})
+}
