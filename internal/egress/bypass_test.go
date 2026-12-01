@@ -415,3 +415,40 @@ func TestBypassIPv6Target(t *testing.T) {
 		t.Errorf("the proxy was asked for %q", got)
 	}
 }
+
+// TestImplicitBypassChecked is a filter with an upstream proxy and only
+// Chromium's implicit rules, as a proxy named in the connection URL
+// gets: loopback and link-local go past the proxy, to the filter's own
+// check, which refuses them, and the proxy is never asked; a private
+// network's address, which no implicit rule names, goes to the proxy.
+func TestImplicitBypassChecked(t *testing.T) {
+	t.Parallel()
+	b := backend(t)
+	pl := listen(t)
+	var p fakeHTTPProxy
+	go p.serve(t, pl, hostOf(t, b))
+	r := resolver(map[string][]string{"proxy.example": {publicIP}, "localhost": {"127.0.0.1"}})
+	d := &testDialer{routes: map[string]string{publicIP + ":3128": pl.Addr().String()}}
+	u, _ := url.Parse("http://proxy.example:3128")
+	f, err := New(false, u, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var l logLines
+	f.Dial, f.Logf, f.Bypass = d.dial, l.logf, ImplicitBypass()
+	addr := startWith(t, f)
+	for _, target := range []string{"127.0.0.1:443", "localhost:443", "169.254.169.254:443", "[::1]:443"} {
+		if _, _, status := connect(t, addr, target); status != http.StatusForbidden {
+			t.Errorf("CONNECT %s answered %d, want 403", target, status)
+		}
+	}
+	if status, _ := plainGet(t, addr, "http://localhost/x", ""); status != http.StatusForbidden {
+		t.Errorf("GET localhost answered %d, want 403", status)
+	}
+	if _, _, status := connect(t, addr, "10.0.0.1:443"); status != http.StatusOK {
+		t.Errorf("CONNECT 10.0.0.1 answered %d, want the proxy's 200", status)
+	}
+	if want := []string{"CONNECT 10.0.0.1:443"}; !slices.Equal(p.asked(), want) {
+		t.Errorf("the proxy was asked for %q, want %q", p.asked(), want)
+	}
+}

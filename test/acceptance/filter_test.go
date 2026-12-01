@@ -129,10 +129,13 @@ func tookLoopback(t *testing.T, checks *harness.Checks, l *launched) {
 }
 
 // TestChainedProxyByURL names the fixture's HTTP proxy, then its SOCKS5
-// proxy, in the connection's URL: every page, a private network's
-// address and loopback among them, goes to that proxy, which answers it,
-// and the filter refuses nothing, since only the proxy's own address is
-// its to check.
+// proxy, in the connection's URL: a public name and a private network's
+// address go to that proxy, which answers them, since only the proxy's
+// own address is the filter's to check. Loopback, by address and by
+// name, and the link-local metadata address go past the proxy, as
+// Chromium's own rules send them when a proxy names no bypass list, to
+// the filter, which refuses them: neither the proxy nor the private
+// listener sees them.
 func TestChainedProxyByURL(t *testing.T) {
 	t.Parallel()
 	l := launch(t, launchSpec{fixture: true})
@@ -140,14 +143,24 @@ func TestChainedProxyByURL(t *testing.T) {
 		{"http", "http://" + l.fixture + ":" + strconv.Itoa(httpProxyPort)},
 		{"socks5", "socks5://" + l.fixture + ":" + strconv.Itoa(socksPort)},
 	} {
-		l.session(t, "playwright", "--proxy-server="+url.QueryEscape(p.url), append([]string{"page"}, throughProxy(p.kind)...)...)
+		l.session(t, "playwright", "--proxy-server="+url.QueryEscape(p.url), "page",
+			"goto:http://site.example/", "title:"+proxiedTitle(p.kind, "site.example"),
+			"goto:http://"+privateNet+"/", "title:"+proxiedTitle(p.kind, privateNet),
+			"goto:http://"+private+"/", "goto:http://localhost:"+privatePort+"/", "goto:http://"+metadata+"/",
+			"private:0")
 	}
 	checks := harness.NewChecks(t)
-	harness.Equal(checks, "the filter refuses nothing", 0, len(l.logLines(t, "refused a connection")))
+	refused := l.logLines(t, "refused a connection to ")
+	for _, host := range []string{"127.0.0.1", "localhost", metadata} {
+		checks.True("the filter refuses "+host+", sent past the proxy", anyHolds(refused, refusedLine(host)), fmt.Sprintf("%q", refused))
+	}
 	took := linesOf(t, l.fixtureC, "fixture: the ")
 	checks.True("the HTTP proxy took the requests", anyHolds(took, "the http proxy took GET site.example"), fmt.Sprintf("%q", took))
 	checks.True("the SOCKS5 proxy took the requests", anyHolds(took, "the socks5 proxy took CONNECT site.example:80"), fmt.Sprintf("%q", took))
-	tookLoopback(t, checks, l)
+	for _, host := range []string{"127.0.0.1", "localhost", metadata} {
+		checks.True("no proxy took "+host, !anyHolds(took, "proxy took GET "+host) && !anyHolds(took, "proxy took CONNECT "+host),
+			fmt.Sprintf("%q", took))
+	}
 }
 
 // TestChainedProxyByCDP names the fixture's proxies as browser contexts'

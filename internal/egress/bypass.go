@@ -74,6 +74,13 @@ func schemeMatches(scheme string, t bypassTarget) bool {
 	}
 }
 
+// ImplicitBypass is a bypass list with no rules: Chromium's implicit
+// ones alone, which send localhost names, and loopback, link-local and
+// unspecified addresses past a proxy, as Chromium does for a proxy named
+// with no bypass list. A filter still checks every target they send
+// direct.
+func ImplicitBypass() *Bypass { return &Bypass{} }
+
 // ParseBypass reads a bypass list: rules separated by commas or
 // semicolons, with spaces around them and empty entries ignored. Its
 // error names the rule it cannot read.

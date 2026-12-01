@@ -147,6 +147,11 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.refuse(w, http.StatusBadRequest, err.Error(), from, err.Error())
 		return
 	}
+	// A proxy in the URL comes with no bypass list: Chromium would send
+	// loopback and link-local past it, as it does for a context's proxy
+	// whose list does not say <-loopback>, and so does the filter, which
+	// checks them as any direct target
+	filter.Bypass = egress.ImplicitBypass()
 	if err = filter.CheckProxy(ctx); err != nil {
 		h.refuse(w, http.StatusBadRequest, bodyProxy, from, "its proxy server is not on the public internet")
 		return

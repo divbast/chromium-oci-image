@@ -515,6 +515,16 @@ image's filter reads the rules as Chromium does, and checks every
 address it sends direct, so a loopback address the rules send direct is
 still refused, unless [local pages](#local-pages) are allowed.
 
+The two ways to name a proxy follow the same rules:
+
+- a proxy in a browser context goes with that context's
+  `proxyBypassList`, read as above;
+- a proxy in the connection URL, `--proxy-server=`, has no list, so
+  Chromium's own rules alone apply to it: `localhost`, loopback,
+  link-local addresses and `0.0.0.0` go past the proxy, to the filter,
+  which refuses them unless local pages are allowed; everything else
+  goes to the proxy.
+
 It refuses any other scheme, such as `ws://`, a scheme on an address
 range, the `?` wildcard, `\` escapes, and an IPv4 address written in any
 form but four plain numbers: the browser context is then not made, and
