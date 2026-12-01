@@ -104,8 +104,9 @@ Every connection must carry the token, as `token=` in its URL. The
 launcher refuses to start without one, and refuses a token shorter than
 32 characters. Give it as a file, in `CHROMIUM_TOKEN_FILE`; `CHROMIUM_TOKEN`
 takes it as a value too, but a value can be read by anyone who can
-inspect the container. The file holds the token and nothing else; one
-newline at its end is allowed, and a stray carriage return or a
+inspect the container. Set only one of the two: with both set, the
+launcher refuses to start. The file holds the token and nothing else;
+one newline at its end is allowed, and a stray carriage return or a
 byte-order mark stops the start.
 
 Make one with, for example:
@@ -147,7 +148,10 @@ docker run -d --name chromium --network browser \
 `docker run` has no secrets outside Swarm, so the token file is mounted
 read-only, and must be readable by 65532: as root,
 `chown 65532:65532 secrets/chromium-token` and
-`chmod 0400 secrets/chromium-token`. An `--internal` network has no
+`chmod 0400 secrets/chromium-token`. With rootless Docker or Podman,
+uid 65532 in the container is another uid on the host, so a file chowned
+to 65532 stays unreadable; see [Rootless engines](#rootless-engines). An
+`--internal` network has no
 route out, so a browser on it can load only pages on that network. For
 pages on the internet, connect the container to a network that has a
 route out as well. Docker runs the image's `HEALTHCHECK` itself.
@@ -269,12 +273,29 @@ volumes:
   its owner or its mode, so the file on the host must be readable by
   65532, which both images run as: as root,
   `chown 65532:65532 secrets/chromium-token` and
-  `chmod 0400 secrets/chromium-token`.
+  `chmod 0400 secrets/chromium-token`. With rootless Docker or Podman,
+  see [Rootless engines](#rootless-engines) instead.
 - No token is written in the Compose file. [The token](#the-token) says
   who can still see it.
 - Port 3000 is not published: changedetection.io reaches the browser over
   the `browser` network, by the name `chromium`.
 - changedetection.io's `/tmp` size is given in its own README.
+
+### Rootless engines
+
+A rootless engine maps the container's users to other users on the
+host, so uid 65532 in the container is not uid 65532 on the host, and a
+file chowned to 65532 cannot be read inside. A Podman secret, as in the
+Podman example, needs no step. For a file mounted from the host, or a
+Compose secret, give the file to the user 65532 maps to:
+
+- with rootless Podman, `podman unshare chown 65532:65532
+  secrets/chromium-token`, which runs `chown` inside Podman's mapping;
+- with rootless Docker, the same host user: the first number for your
+  user in `/etc/subuid`, plus 65531. With `admin:100000:65536` there,
+  that is `sudo chown 165531:165531 secrets/chromium-token`.
+
+Keep the file's mode at `0400` either way.
 
 ### Kubernetes
 
@@ -376,12 +397,13 @@ ten connections at once were seen to write there.
 
 The launcher reads these from its environment. The names and defaults
 are sockpuppetbrowser's, so a setup written for it carries over, except
-for the token and the one setting divbast adds.
+for the token and the one setting divbast adds,
+`ALLOW_IANA_RESTRICTED_ADDRESSES`.
 
 | Variable | Default | What it does |
 |---|---|---|
 | `CHROMIUM_TOKEN_FILE` | none | the file that holds the token; see [The token](#the-token) |
-| `CHROMIUM_TOKEN` | none | the token itself, when no file is given |
+| `CHROMIUM_TOKEN` | none | the token itself, in place of a file; set only one of the two, or the launcher refuses to start |
 | `MAX_CONCURRENT_CHROME_PROCESSES` | `10` | how many browsers may run at once, from 1 to 65536 |
 | `CONNECTION_QUEUE_TIMEOUT` | `120` | how many seconds a connection waits for a free browser, then is refused with 503 and `Retry-After: 10`; 0 refuses at once |
 | `DROP_EXCESS_CONNECTIONS` | `false` | `true` refuses a connection at once, with 503, when every browser is taken |
@@ -444,10 +466,12 @@ unless [local pages](#local-pages) are allowed. The proxy then decides
 where each request goes, and looks each name up itself; the image checks
 only the proxy's address.
 
-A proxy may ask for a user name and password. Give them in
-changedetection.io's proxy settings, as for any proxy. The browser then
-asks changedetection.io for them when the proxy asks, and the image
-passes them to that proxy alone: never to a site, and never to the log.
+A proxy may ask for a user name and password, the usual way (Basic).
+Give them in changedetection.io's proxy settings, as for any proxy. The
+browser then asks changedetection.io for them when the proxy asks, and
+the image passes them to that proxy alone: never to a site, and never
+to the log. A proxy that asks for a login another way, such as Digest
+or NTLM, does not work through this image.
 A user name or password written in `--proxy-server=` is refused; it
 belongs in changedetection.io's settings. When the proxy refuses the
 login, the page fails to load and the log says so, without the password.
@@ -463,7 +487,16 @@ semicolons:
   `http://` requests alone, or `https://`, for `https://` and `wss://`;
 - an address range, such as `192.168.0.0/16`;
 - `<local>`, a host with no dot in its name;
-- `<-loopback>`.
+- `<-loopback>`, which sends loopback through the proxy too.
+
+Chromium also has rules of its own, which apply whatever the list says:
+it never sends `localhost`, `127.0.0.1` and the like, link-local
+addresses or `0.0.0.0` to a proxy, but straight to them. `<-loopback>`
+turns those rules off, so that such addresses go to the proxy like any
+other. Playwright puts `<-loopback>` first on every list it sends. The
+image's filter reads the rules as Chromium does, and checks every
+address it sends direct, so a loopback address the rules send direct is
+still refused, unless [local pages](#local-pages) are allowed.
 
 It refuses any other scheme, such as `ws://`, a scheme on an address
 range, the `?` wildcard, `\` escapes, and an IPv4 address written in any
@@ -494,8 +527,7 @@ safe-browsing downloads and the like. Its first page is `about:blank`.
 Two requests that no switch turns off, the Google sign-in account list
 and the components' update check, are sent to names that never resolve,
 and the image's filter drops them without looking them up or writing a
-log line. An open
-connection that loads nothing sends nothing.
+log line. An open connection that loads nothing sends nothing.
 
 So Chromium's lists that its component updates would refresh, such as its
 list of revoked certificates, are as fresh as the Chromium in the image,
@@ -748,9 +780,10 @@ Renovate opens a pull request for each pin that moves: DHI's Playwright
 image, which brings each new Chromium, and the other DHI images, by tag
 and digest; the Xvfb and font packages; the Go module the launcher uses;
 divbast/ci, with the seccomp profile written again from its new copy of
-Docker's default profile; and the tools in `mise.toml`. It merges its own pull requests once every check passes,
-while the repository variable `CHROMIUM_AUTOMERGE` is `enabled`; any other
-value stops merging from the next run:
+Docker's default profile; and the tools in `mise.toml`. It merges its
+own pull requests once every check passes, while the repository
+variable `CHROMIUM_AUTOMERGE` is `enabled`; any other value stops
+merging from the next run:
 
     gh variable set CHROMIUM_AUTOMERGE --body disabled
 
