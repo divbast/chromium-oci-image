@@ -211,12 +211,14 @@ func readAnswer(t *testing.T, br *bufio.Reader, req *http.Request) (status int, 
 	return resp.StatusCode, string(b)
 }
 
-// connect asks the filter at addr to CONNECT to target, and returns the
-// connection and the filter's answer.
+// connect asks the filter at addr to CONNECT to target, with the login
+// the fake proxies want, as Chromium sends it once its client has given
+// one, and returns the connection and the filter's answer. A direct
+// target never sees the login.
 func connect(t *testing.T, addr, target string) (c net.Conn, br *bufio.Reader, status int) {
 	t.Helper()
 	c = dialFilter(t, addr)
-	if _, err := fmt.Fprintf(c, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", target, target); err != nil {
+	if _, err := fmt.Fprintf(c, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n%s\r\n", target, target, goodLogin); err != nil {
 		t.Fatal(err)
 	}
 	br = bufio.NewReader(c)
@@ -234,10 +236,14 @@ func getThrough(t *testing.T, c net.Conn, br *bufio.Reader, host string) string 
 	return body
 }
 
-// plainGet sends an absolute-form request to the filter at addr, and
+// plainGet sends an absolute-form request to the filter at addr, with
+// header, or the login the fake proxies want when header holds none, and
 // returns the answer's status and body.
 func plainGet(t *testing.T, addr, rawURL, header string) (status int, body string) {
 	t.Helper()
+	if !strings.Contains(header, "Proxy-Authorization:") {
+		header += goodLogin
+	}
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		t.Fatal(err)
@@ -626,7 +632,6 @@ func TestUpstreamProxyPrivateRefused(t *testing.T) {
 // target goes to the proxy unchecked, by HTTP CONNECT and by SOCKS5 alike.
 func TestUpstreamProxyGetsEveryTarget(t *testing.T) {
 	t.Parallel()
-	creds := url.UserPassword("user", "pa:ss")
 	t.Run("http", func(t *testing.T) {
 		t.Parallel()
 		b := backend(t)
@@ -641,7 +646,7 @@ func TestUpstreamProxyGetsEveryTarget(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		f.Dial, f.Credentials, f.Logf = d.dial, creds, l.logf
+		f.Dial, f.Logf = d.dial, l.logf
 		addr := startWith(t, f)
 		c, br, status := connect(t, addr, "10.0.0.1:443")
 		if status != http.StatusOK {
@@ -676,7 +681,7 @@ func TestUpstreamProxyGetsEveryTarget(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		f.Dial, f.Credentials, f.Logf = d.dial, creds, l.logf
+		f.Dial, f.Logf = d.dial, l.logf
 		addr := startWith(t, f)
 		c, br, status := connect(t, addr, "127.0.0.1:443")
 		if status != http.StatusOK {
@@ -712,7 +717,8 @@ func checkNoSecrets(t *testing.T, lines []string) {
 }
 
 // TestFailuresLogged is each way a connection can fail after its request
-// is read: 502 and one line naming the host, and the proxy, alone.
+// is read: 502, or 407 for a login the proxy refuses, and one line naming
+// the host, and the proxy, alone.
 func TestFailuresLogged(t *testing.T) {
 	t.Parallel()
 	const probeURL = "http://user:hunter2@%s/secret-path?token=s3cr3t"
@@ -771,16 +777,23 @@ func TestFailuresLogged(t *testing.T) {
 			}
 			var l logLines
 			f.Dial, f.Logf = d.dial, l.logf
-			f.Credentials = url.UserPassword("user", "wrong-hunter2")
 			addr := startWith(t, f)
+			// A login the fake proxies refuse
+			wrong := "Proxy-Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("user:wrong-hunter2")) + "\r\n"
 			var status int
 			if tc.tunnel {
-				_, _, status = connect(t, addr, tc.host+":443")
+				_, _, a := connectWith(t, addr, tc.host+":443", wrong)
+				status = a.status
 			} else {
-				status, _ = plainGet(t, addr, fmt.Sprintf(probeURL, tc.host), "")
+				status, _ = plainGet(t, addr, fmt.Sprintf(probeURL, tc.host), wrong)
 			}
-			if status != http.StatusBadGateway {
-				t.Errorf("answered %d, want 502", status)
+			want := http.StatusBadGateway
+			if tc.badCreds {
+				// The client sees the refusal, and may ask for another login
+				want = http.StatusProxyAuthRequired
+			}
+			if status != want {
+				t.Errorf("answered %d, want %d", status, want)
 			}
 			if got := l.all(); !slices.Equal(got, []string{tc.want}) {
 				t.Errorf("logged %q, want %q", got, tc.want)
@@ -858,7 +871,6 @@ func TestMalformedLogged(t *testing.T) {
 // proxy by name, unresolved, and the credentials go with it.
 func TestUpstreamProxyChained(t *testing.T) {
 	t.Parallel()
-	creds := url.UserPassword("user", "pa:ss")
 	t.Run("http", func(t *testing.T) {
 		t.Parallel()
 		b := backend(t)
@@ -872,7 +884,7 @@ func TestUpstreamProxyChained(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		f.Dial, f.Credentials = d.dial, creds
+		f.Dial = d.dial
 		var l logLines
 		f.Logf = l.logf
 		addr := startWith(t, f)
@@ -921,7 +933,7 @@ func TestUpstreamProxyChained(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		f.Dial, f.Credentials = d.dial, creds
+		f.Dial = d.dial
 		f.TLSConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
 		var l logLines
 		f.Logf = l.logf
@@ -947,7 +959,7 @@ func TestUpstreamProxyChained(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		f.Dial, f.Credentials = d.dial, creds
+		f.Dial = d.dial
 		var l logLines
 		f.Logf = l.logf
 		addr := startWith(t, f)

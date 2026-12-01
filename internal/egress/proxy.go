@@ -54,10 +54,19 @@ type Resolver interface {
 // the same check as without a proxy. Each failure is one log line naming
 // the host alone.
 //
+// An upstream proxy that wants a login gets the client's: when it asks,
+// the filter answers the client with a 407 of its own, with a Basic
+// challenge, and the client, Chromium, asks its CDP client for a login
+// and sends the request again with it in Proxy-Authorization. The filter
+// gives that login to the upstream proxy alone: as Proxy-Authorization
+// to an HTTP or HTTPS proxy, as the user name and password of RFC 1929
+// to a SOCKS5 proxy. It never reaches a site, and never a log line. A
+// login the proxy refuses is a 407 again, and a log line. With no
+// upstream proxy, or for a target the bypass list names, the filter
+// never asks for a login.
+//
 // Set the exported fields before Listen.
 type Filter struct {
-	// Credentials are the upstream proxy's user name and password, or nil.
-	Credentials *url.Userinfo
 	// Dial opens a TCP connection to an ip:port the filter has checked.
 	// nil means a net.Dialer.
 	Dial func(ctx context.Context, network, address string) (net.Conn, error)
@@ -83,7 +92,8 @@ type Filter struct {
 // New makes a filter. allowRestricted lets it reach Restricted addresses.
 // upstream is the proxy to chain to, http://, https:// or socks5://
 // host[:port], or nil to connect directly; it carries no credentials,
-// which go in Credentials. A nil resolver means net.DefaultResolver.
+// which each request brings, as the client's Proxy-Authorization. A nil
+// resolver means net.DefaultResolver.
 func New(allowRestricted bool, upstream *url.URL, resolver Resolver) (*Filter, error) {
 	if resolver == nil {
 		resolver = net.DefaultResolver
@@ -189,9 +199,17 @@ func (f *Filter) serve(ctx context.Context, c net.Conn) {
 	plain := req.Method != http.MethodConnect
 	// viaHTTP is a request that goes to an HTTP or HTTPS upstream proxy
 	viaHTTP := f.upstream != nil && f.upstream.Scheme != "socks5" && !f.bypassed(host, port, !plain)
+	// The login the client sends is for the upstream proxy alone: read
+	// here, before the Proxy- headers are stripped, and used only
+	// towards it
+	login := proxyLogin(req.Header)
 	octx, cancel := context.WithTimeout(ctx, openTimeout)
-	up, status := f.open(octx, host, port, plain)
+	up, status := f.open(octx, host, port, plain, login)
 	cancel()
+	if status == http.StatusProxyAuthRequired {
+		replyLogin(c)
+		return
+	}
 	if status != 0 {
 		reply(c, status)
 		return
@@ -220,8 +238,8 @@ func (f *Filter) serve(ctx context.Context, c net.Conn) {
 	removeHopHeaders(req.Header)
 	req.Close = true
 	if viaHTTP {
-		if f.Credentials != nil {
-			req.Header.Set("Proxy-Authorization", basicAuth(f.Credentials))
+		if login != nil {
+			req.Header.Set("Proxy-Authorization", basicAuth(login))
 		}
 		err = req.WriteProxy(up)
 	} else {
@@ -242,7 +260,24 @@ func (f *Filter) serve(ctx context.Context, c net.Conn) {
 		_, _ = io.Copy(io.Discard, w.reader(br))
 		_ = up.Close()
 	}()
-	_, _ = io.Copy(c, w.reader(up))
+	fromUp := bufio.NewReader(w.reader(up))
+	if viaHTTP && proxyWantsLogin(fromUp) {
+		// The proxy's own challenge stays with it: the client gets the
+		// filter's, which it answers with a login for the filter to use
+		if login != nil {
+			f.logf("divbast-chromium: could not reach %s through the proxy %s: the proxy answered 407", host, f.proxyHost)
+		}
+		replyLogin(c)
+		return
+	}
+	_, _ = io.Copy(c, fromUp)
+}
+
+// proxyWantsLogin reports whether the response r starts with is a 407,
+// without reading past its status line.
+func proxyWantsLogin(r *bufio.Reader) bool {
+	head, err := r.Peek(len("HTTP/1.1 407"))
+	return err == nil && strings.HasPrefix(string(head), "HTTP/1.") && string(head[9:12]) == "407"
 }
 
 // bypassed reports whether a target goes direct, by the bypass list,
@@ -307,7 +342,7 @@ func hostPort(h, p string) (host string, port uint16, why string) {
 // open connects to the target, through the upstream proxy when there is
 // one. It returns the connection, or the status to answer the client
 // with.
-func (f *Filter) open(ctx context.Context, host string, port uint16, plain bool) (c net.Conn, status int) {
+func (f *Filter) open(ctx context.Context, host string, port uint16, plain bool, login *url.Userinfo) (c net.Conn, status int) {
 	if invalidName(host) {
 		// Nothing to look up, ask a proxy for, or tell: the browser's
 		// own sign-in and component checks are sent here, and retry
@@ -345,17 +380,28 @@ func (f *Filter) open(ctx context.Context, host string, port uint16, plain bool)
 	var err error
 	switch {
 	case f.upstream.Scheme == "socks5":
-		err = socks5Connect(c, host, port, f.Credentials)
+		err = socks5Connect(c, host, port, login)
 	case !plain:
-		c, err = httpConnect(c, net.JoinHostPort(host, strconv.Itoa(int(port))), f.Credentials)
+		c, err = httpConnect(c, net.JoinHostPort(host, strconv.Itoa(int(port))), login)
 	}
 	if err != nil {
 		_ = c.Close()
+		var le loginError
+		if errors.As(err, &le) && login == nil {
+			// The first try, before the client has asked for a login: no
+			// failure yet, so nothing to log
+			return nil, http.StatusProxyAuthRequired
+		}
 		why := "the connection to the proxy failed"
 		if pe := proxyError(""); errors.As(err, &pe) {
 			why = string(pe)
+		} else if errors.As(err, &le) {
+			why = string(le)
 		}
 		f.logf("divbast-chromium: could not reach %s through the proxy %s: %s", host, f.proxyHost, why)
+		if errors.As(err, &le) {
+			return nil, http.StatusProxyAuthRequired
+		}
 		return nil, http.StatusBadGateway
 	}
 	_ = c.SetDeadline(time.Time{})
@@ -413,6 +459,43 @@ func invalidName(host string) bool {
 type proxyError string
 
 func (e proxyError) Error() string { return string(e) }
+
+// loginError is an upstream proxy that wants a login, or refused the one
+// it was given, in words fit for the log. The client is answered with
+// the filter's own 407, so it can give a login, or see the refusal.
+type loginError string
+
+func (e loginError) Error() string { return string(e) }
+
+// loginRealm names the filter in its challenge.
+const loginRealm = "divbast-chromium proxy"
+
+// replyLogin answers the client with a 407 and a Basic challenge, and
+// closes: the client asks its user, or its CDP client, for a login, and
+// sends the request again with it.
+func replyLogin(w io.Writer) {
+	_, _ = fmt.Fprintf(w, "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=%q\r\n"+
+		"Content-Length: 0\r\nConnection: close\r\n\r\n", loginRealm)
+}
+
+// proxyLogin reads a Basic login from a request's Proxy-Authorization:
+// a user name and a password, split at the first colon. Anything else
+// counts as no login.
+func proxyLogin(h http.Header) *url.Userinfo {
+	scheme, value, ok := strings.Cut(strings.TrimSpace(h.Get("Proxy-Authorization")), " ")
+	if !ok || !strings.EqualFold(scheme, "Basic") {
+		return nil
+	}
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(value))
+	if err != nil {
+		return nil
+	}
+	user, pass, ok := strings.Cut(string(raw), ":")
+	if !ok {
+		return nil
+	}
+	return url.UserPassword(user, pass)
+}
 
 // reply answers the client with an empty response and closes.
 func reply(w io.Writer, status int) {
@@ -561,6 +644,9 @@ func httpConnect(c net.Conn, hostport string, creds *url.Userinfo) (net.Conn, er
 		return c, err
 	}
 	_ = resp.Body.Close()
+	if resp.StatusCode == http.StatusProxyAuthRequired {
+		return c, loginError("the proxy answered 407")
+	}
 	if resp.StatusCode/100 != 2 {
 		return c, proxyError("the proxy answered " + strconv.Itoa(resp.StatusCode))
 	}
@@ -584,10 +670,9 @@ const (
 // socks5Connect asks a SOCKS5 proxy to connect to host:port, giving a
 // name as a name, for the proxy to resolve.
 func socks5Connect(c net.Conn, host string, port uint16, creds *url.Userinfo) error {
-	greeting := []byte{socksVersion, 1, socksNoAuth}
-	if creds != nil {
-		greeting = []byte{socksVersion, 2, socksNoAuth, socksUserPass}
-	}
+	// Both ways are offered, a login or none: a proxy that picks a login
+	// when there is none is told, and the client is asked for one
+	greeting := []byte{socksVersion, 2, socksNoAuth, socksUserPass}
 	if _, err := c.Write(greeting); err != nil {
 		return err
 	}
@@ -602,7 +687,7 @@ func socks5Connect(c net.Conn, host string, port uint16, creds *url.Userinfo) er
 	case socksNoAuth:
 	case socksUserPass:
 		if creds == nil {
-			return proxyError("the proxy wants a user name and password")
+			return loginError("the proxy wants a user name and password")
 		}
 		if err := socksUserPassAuth(c, creds); err != nil {
 			return err
@@ -682,7 +767,7 @@ func socksUserPassAuth(c net.Conn, creds *url.Userinfo) error {
 		return err
 	}
 	if buf[1] != socksSucceeded {
-		return proxyError("the proxy refused the user name and password")
+		return loginError("the proxy refused the user name and password")
 	}
 	return nil
 }

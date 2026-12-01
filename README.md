@@ -432,13 +432,15 @@ A client can send its pages through a proxy in two ways:
 Either way the proxy's own address must be on the public internet,
 unless [local pages](#local-pages) are allowed. The proxy then decides
 where each request goes, and looks each name up itself; the image checks
-only the proxy's address. A user name or password in `--proxy-server=`
-is refused.
+only the proxy's address.
 
-**A proxy that asks for a user name and password does not work yet.**
-The image's filter does not pass the login on to the proxy, so each
-request through such a proxy fails, and the log says the proxy answered
-407.
+A proxy may ask for a user name and password. Give them in
+changedetection.io's proxy settings, as for any proxy. The browser then
+asks changedetection.io for them when the proxy asks, and the image
+passes them to that proxy alone: never to a site, and never to the log.
+A user name or password written in `--proxy-server=` is refused; it
+belongs in changedetection.io's settings. When the proxy refuses the
+login, the page fails to load and the log says so, without the password.
 
 `proxyBypassList` takes Chromium's own rules, separated by commas or
 semicolons:
@@ -645,8 +647,8 @@ with no capabilities, no new privileges, a read-only root and uid 65532:
 The other tests run the launcher, `divbast-chromium serve`, with the
 profile, and connect to it the way changedetection.io's two clients do.
 A second container serves the test pages, and acts as an HTTP proxy and
-a SOCKS5 proxy. The two containers share a network with no route out.
-A small test program, run inside the launcher's container, speaks the
+a SOCKS5 proxy, and as one of each that wants a login. The two
+containers share a network with no route out. A small test program, run inside the launcher's container, speaks the
 Chrome DevTools Protocol and reads `/proc` for what only the inside can
 see.
 
@@ -689,6 +691,11 @@ see.
     SOCKS5 proxy named in the URL, or by a browser context, gets every
     request. A context's bypass list sends the hosts it names direct,
     and the filter still checks them
+  - `TestProxyLogin`: through an HTTP and a SOCKS5 proxy that want a
+    login, named in the URL or by a browser context, a client of each
+    style is asked for the login, gives it, and the page loads. A page
+    the bypass list sends direct reaches the site with no `Proxy-`
+    header, and no log line holds the password
 - Limits, crashes and stopping:
   - `TestQueue`, `TestQueueTimeout` and `TestDropExcess`: past
     `MAX_CONCURRENT_CHROME_PROCESSES`, a connection waits for a free

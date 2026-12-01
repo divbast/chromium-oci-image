@@ -253,7 +253,7 @@ func bypassFilter(t *testing.T, allow bool, list string) (addr string, p *fakeHT
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.Dial, f.Credentials, f.Logf, f.Bypass = d.dial, url.UserPassword("user", "pa:ss"), l.logf, bp
+	f.Dial, f.Logf, f.Bypass = d.dial, l.logf, bp
 	return startWith(t, f), p, d, l
 }
 

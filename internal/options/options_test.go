@@ -190,7 +190,7 @@ func TestParseProxyUserinfo(t *testing.T) {
 		_, err := Parse(url.Values{"--proxy-server": {in}}, settings.Settings{})
 		if err == nil || !strings.Contains(err.Error(), "--proxy-server") ||
 			!strings.Contains(err.Error(), "must not carry a user name or password") ||
-			!strings.Contains(err.Error(), "changedetection.io's proxy settings") ||
+			!strings.Contains(err.Error(), "changedetection.io's proxy settings, which pass them to the browser when the proxy asks") ||
 			strings.Contains(err.Error(), "SECRETPW") || strings.Contains(err.Error(), "user:") {
 			t.Errorf("proxy %q: error = %v", in, err)
 		}

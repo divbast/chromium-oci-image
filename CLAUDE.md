@@ -120,10 +120,19 @@ this project's one record of LLM involvement.
 - **Component updates stay off, by decision.** CRLSet and the other
   component-delivered lists are as fresh as the Chromium package, and
   move with the image; the README says so
-- **A proxy that asks for a login does not work yet.** The filter strips
-  `Proxy-Authorization` from what Chromium sends and sets none of its
-  own (`Filter.Credentials` is never set), so a proxy's 407 fails the
-  request, as the README says. Change that README line with the code
+- **A proxy's login is relayed, and goes to that proxy alone.** When an
+  upstream proxy, by URL or by a context's `proxyServer`, wants a login,
+  the filter answers Chromium with a 407 of its own and a Basic
+  challenge; Chromium asks the client over `Fetch.authRequired` and
+  `Fetch.continueWithAuth`, as changedetection.io's Playwright and
+  pyppeteer fetchers answer, and retries with `Proxy-Authorization`. The
+  filter gives that login to the upstream alone: Proxy-Authorization to
+  an HTTP or HTTPS proxy, RFC 1929 to SOCKS5. It never reaches a site
+  (every `Proxy-*` header is stripped on a direct or bypassed request,
+  which Chromium sends the login on too), and never a log line. A
+  refused login is a 407 again and one log line. With no upstream, the
+  filter never asks. `TestProxyLogin` holds all of it end to end, a
+  bypassed page's `proxy headers: none` among it
 - **Nothing may add a shell or a package manager to the final image.** The
   runtime is DHI's static image with glibc, and Chromium's packages bring
   no shell; the patching of what they do bring moves to the images'

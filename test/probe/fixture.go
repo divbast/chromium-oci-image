@@ -7,6 +7,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -15,7 +16,9 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/divbast/ci/harness/probekit"
@@ -23,9 +26,19 @@ import (
 
 // The fixture's ports, in its own container.
 const (
-	fixturePort   = 8080
-	httpProxyPort = 8081
-	socksPort     = 1080
+	fixturePort        = 8080
+	httpProxyPort      = 8081
+	socksPort          = 1080
+	httpLoginProxyPort = 8082
+	socksLoginPort     = 1081
+)
+
+// The login the fixture's login proxies want. The password holds a colon,
+// as a password may, which only the first colon of a Basic login splits
+// from the user name.
+const (
+	fixtureProxyUser = "divbast"
+	fixtureProxyPass = "proxy:pass"
 )
 
 // fixtureTitle is the title of the fixture's page.
@@ -36,18 +49,22 @@ const fixtureTitle = "divbast fixture"
 const pageHeight = 3000
 
 // fixture is the fixture subcommand, its container's PID 1: the page
-// server, an HTTP proxy and a SOCKS5 proxy, until the container stops.
-// Each logs every request it takes, a line each, to stdout, which is the
-// container's log.
+// server, an HTTP proxy and a SOCKS5 proxy, and one of each that wants
+// the login fixtureProxyUser and fixtureProxyPass, until the container
+// stops. Each logs every request it takes, a line each, to stdout, which
+// is the container's log.
 //
 // The page server answers / with a page fixtureTitle names, pageHeight
-// tall; /redirect?to=<url> with a 302 to url; and /sub?src=<url> with a
-// page that loads url as an image. Both proxies answer every request
+// tall; /redirect?to=<url> with a 302 to url; /sub?src=<url> with a page
+// that loads url as an image; and /headers with a page whose title names
+// the Proxy- headers it was sent. The proxies answer every request
 // themselves, with a page whose title says which proxy took it and for
-// which host, and forward nothing.
+// which host, and forward nothing. The HTTP login proxy answers a request
+// without the login with a 407 and a Basic challenge; the SOCKS5 one
+// wants it by RFC 1929, and logs a wrong one.
 func fixture(ctx context.Context, _ *probekit.Output, _ []string) error {
 	logger := log.New(&lineWriter{}, "", 0)
-	errs := make(chan error, 3)
+	errs := make(chan error, 5)
 	var lc net.ListenConfig
 	listen := func(port int) (net.Listener, error) {
 		return lc.Listen(ctx, "tcp", ":"+strconv.Itoa(port))
@@ -64,6 +81,14 @@ func fixture(ctx context.Context, _ *probekit.Output, _ []string) error {
 	if err != nil {
 		return err
 	}
+	loginProxy, err := listen(httpLoginProxyPort)
+	if err != nil {
+		return err
+	}
+	loginSocks, err := listen(socksLoginPort)
+	if err != nil {
+		return err
+	}
 	serve := func(l net.Listener, h http.Handler) {
 		srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second}
 		errs <- srv.Serve(l)
@@ -73,7 +98,18 @@ func fixture(ctx context.Context, _ *probekit.Output, _ []string) error {
 		logger.Printf("fixture: the http proxy took %s %s", r.Method, r.Host)
 		proxiedPage(w, "http", r.Host)
 	}))
-	go func() { errs <- serveSOCKS(socks, logger) }()
+	go func() { errs <- serveSOCKS(socks, logger, false) }()
+	go serve(loginProxy, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Proxy-Authorization") != basicLogin(fixtureProxyUser, fixtureProxyPass) {
+			logger.Printf("fixture: the http-login proxy asked for a login for %s", r.Host)
+			w.Header().Set("Proxy-Authenticate", `Basic realm="fixture"`)
+			w.WriteHeader(http.StatusProxyAuthRequired)
+			return
+		}
+		logger.Printf("fixture: the http-login proxy took %s %s", r.Method, r.Host)
+		proxiedPage(w, "http-login", r.Host)
+	}))
+	go func() { errs <- serveSOCKS(loginSocks, logger, true) }()
 	return <-errs
 }
 
@@ -94,6 +130,24 @@ func pageServer(logger *log.Logger) http.Handler {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = fmt.Fprintf(w, `<!doctype html><title>%s</title>
 <body style="margin:0"><div style="height:%dpx;background:linear-gradient(#fff,#06c)">fixture page</div>`, fixtureTitle, pageHeight)
+	})
+	mux.HandleFunc("/headers", func(w http.ResponseWriter, r *http.Request) {
+		// The Proxy- headers the page server was sent, by name, in the
+		// title: a site must never see one
+		var names []string
+		for k := range r.Header {
+			if k == "Proxy" || strings.HasPrefix(k, "Proxy-") {
+				names = append(names, k)
+			}
+		}
+		slices.Sort(names)
+		got := "none"
+		if len(names) > 0 {
+			got = strings.Join(names, ",")
+		}
+		logger.Printf("fixture: the page server took %s %s", r.Method, r.URL.Path)
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = fmt.Fprintf(w, "<!doctype html><title>proxy headers: %s</title>", html.EscapeString(got))
 	})
 	mux.HandleFunc("/redirect", func(w http.ResponseWriter, r *http.Request) {
 		logger.Printf("fixture: the page server took %s %s", r.Method, r.URL.Path)
@@ -124,7 +178,11 @@ func proxiedPage(w http.ResponseWriter, kind, host string) {
 // serveSOCKS takes SOCKS5 connections on l: no authentication, CONNECT
 // alone. It forwards nothing: it reads the one HTTP request that follows
 // and answers it with the proxied page.
-func serveSOCKS(l net.Listener, logger *log.Logger) error {
+func serveSOCKS(l net.Listener, logger *log.Logger, login bool) error {
+	kind := "socks5"
+	if login {
+		kind = "socks5-login"
+	}
 	for {
 		c, err := l.Accept()
 		if err != nil {
@@ -133,19 +191,19 @@ func serveSOCKS(l net.Listener, logger *log.Logger) error {
 		go func() {
 			defer func() { _ = c.Close() }()
 			_ = c.SetDeadline(time.Now().Add(30 * time.Second))
-			host, err := socksHandshake(c)
+			host, err := socksHandshake(c, login)
 			if err != nil {
-				logger.Printf("fixture: the socks5 proxy refused a connection: %v", err)
+				logger.Printf("fixture: the %s proxy refused a connection: %v", kind, err)
 				return
 			}
-			logger.Printf("fixture: the socks5 proxy took CONNECT %s", host)
+			logger.Printf("fixture: the %s proxy took CONNECT %s", kind, host)
 			br := bufio.NewReader(c)
 			req, err := http.ReadRequest(br)
 			if err != nil {
 				return
 			}
 			rw := &responseBuffer{header: http.Header{}}
-			proxiedPage(rw, "socks5", req.Host)
+			proxiedPage(rw, kind, req.Host)
 			resp := &http.Response{
 				StatusCode: http.StatusOK, ProtoMajor: 1, ProtoMinor: 1,
 				Header: rw.header, ContentLength: int64(len(rw.body)), Close: true,
@@ -157,8 +215,9 @@ func serveSOCKS(l net.Listener, logger *log.Logger) error {
 }
 
 // socksHandshake answers a SOCKS5 greeting and CONNECT, and returns the
-// host:port asked for.
-func socksHandshake(c net.Conn) (string, error) {
+// host:port asked for. With login, it wants the fixture's user name and
+// password, by RFC 1929.
+func socksHandshake(c net.Conn, login bool) (string, error) {
 	var hdr [2]byte
 	if _, err := io.ReadFull(c, hdr[:]); err != nil || hdr[0] != 5 {
 		return "", errors.New("not a SOCKS5 greeting")
@@ -167,7 +226,11 @@ func socksHandshake(c net.Conn) (string, error) {
 	if _, err := io.ReadFull(c, methods); err != nil {
 		return "", err
 	}
-	if _, err := c.Write([]byte{5, 0}); err != nil {
+	if login {
+		if err := socksLogin(c, methods); err != nil {
+			return "", err
+		}
+	} else if _, err := c.Write([]byte{5, 0}); err != nil {
 		return "", err
 	}
 	var req [4]byte
@@ -203,6 +266,44 @@ func socksHandshake(c net.Conn) (string, error) {
 		return "", err
 	}
 	return net.JoinHostPort(host, strconv.Itoa(int(binary.BigEndian.Uint16(port[:])))), nil
+}
+
+// socksLogin picks the user name and password method, which the client
+// must offer, and checks the login it sends.
+func socksLogin(c net.Conn, methods []byte) error {
+	if !slices.Contains(methods, 2) {
+		_, _ = c.Write([]byte{5, 0xff})
+		return errors.New("no user name and password offered")
+	}
+	if _, err := c.Write([]byte{5, 2}); err != nil {
+		return err
+	}
+	var hdr [2]byte
+	if _, err := io.ReadFull(c, hdr[:]); err != nil || hdr[0] != 1 {
+		return errors.New("not a user name and password")
+	}
+	user := make([]byte, hdr[1])
+	if _, err := io.ReadFull(c, user); err != nil {
+		return err
+	}
+	if _, err := io.ReadFull(c, hdr[:1]); err != nil {
+		return err
+	}
+	pass := make([]byte, hdr[0])
+	if _, err := io.ReadFull(c, pass); err != nil {
+		return err
+	}
+	if string(user) != fixtureProxyUser || string(pass) != fixtureProxyPass {
+		_, _ = c.Write([]byte{1, 1})
+		return errors.New("a wrong user name or password")
+	}
+	_, err := c.Write([]byte{1, 0})
+	return err
+}
+
+// basicLogin is the Proxy-Authorization of a Basic login.
+func basicLogin(user, pass string) string {
+	return "Basic " + base64.StdEncoding.EncodeToString([]byte(user+":"+pass))
 }
 
 // responseBuffer is an http.ResponseWriter that keeps what it is given.

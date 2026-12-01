@@ -22,11 +22,14 @@ import (
 // made from inside the launcher's container.
 const probePackage = "./probe"
 
-// The fixture's ports, as the probe's fixture listens.
+// The fixture's ports, as the probe's fixture listens: its pages, its
+// proxies, and its proxies that want a login.
 const (
-	fixturePort   = 8080
-	httpProxyPort = 8081
-	socksPort     = 1080
+	fixturePort        = 8080
+	httpProxyPort      = 8081
+	socksPort          = 1080
+	httpLoginProxyPort = 8082
+	socksLoginPort     = 1081
 )
 
 // fixtureTitle is the title of the fixture's page, and privateTitle of

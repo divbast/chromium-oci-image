@@ -75,6 +75,10 @@ const (
 //	                    endedWithin, with status C and reason R
 //	gone                within endedWithin, nothing a session leaves is
 //	                    left, as the leftovers subcommand checks
+//	login:U|P           answer every login the page's proxy asks for
+//	                    with user U and password P, as Playwright's and
+//	                    pyppeteer's authenticate do, over Fetch
+//	logins:more         at least one login was asked for and given
 //	hold:F              make /tmp/F.held, then hold the connection open
 //	                    until /tmp/F exists, and see it still answers
 //
@@ -125,13 +129,15 @@ type sessionRun struct {
 	others map[int]bool
 	// hits is the private listener's count at the last private step
 	hits int64
+	// logins counts the logins the login step has given, or is nil
+	logins func() int64
 }
 
 // run runs one step, and reports whether the session can go on.
 func (s *sessionRun) run(ctx context.Context, name, value string) bool {
 	out := s.out
 	switch name {
-	case "goto", "title", "shot", "crash", "hold":
+	case "goto", "title", "shot", "crash", "hold", "login":
 		if s.p == nil {
 			out.Record(false, "step "+name, "an open page", "no page: open one first")
 			return false
@@ -192,6 +198,24 @@ func (s *sessionRun) run(ctx context.Context, name, value string) bool {
 			out.Equal("requests reach the private listener", value, strconv.FormatInt(n, 10))
 		}
 		s.hits = n
+	case "login":
+		user, pass, ok := strings.Cut(value, "|")
+		if !ok {
+			out.Record(false, "step login", "login:user|password", value)
+			return false
+		}
+		given, err := s.p.AnswerLogins(ctx, user, pass)
+		out.Record(err == nil, "the page answers its proxy's login requests", "Fetch enabled", fmt.Sprint(err))
+		if err != nil {
+			return false
+		}
+		s.logins = given
+	case "logins":
+		n := int64(0)
+		if s.logins != nil {
+			n = s.logins()
+		}
+		out.Record(n > 0, "the proxy asked for a login, and was given one", "at least 1", strconv.FormatInt(n, 10))
 	case "private-path":
 		n := s.priv.pathHits(value)
 		out.Record(n > 0, "the private listener took a request for "+value, "at least 1", strconv.FormatInt(n, 10))

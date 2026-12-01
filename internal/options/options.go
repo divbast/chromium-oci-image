@@ -148,7 +148,7 @@ func timeout(v string) (time.Duration, error) {
 func proxy(v string) (*url.URL, error) {
 	u, err := url.Parse(v)
 	if err == nil && u.User != nil {
-		return nil, errors.New("it must not carry a user name or password: give proxy credentials in changedetection.io's proxy settings")
+		return nil, errors.New("it must not carry a user name or password: give them in changedetection.io's proxy settings, which pass them to the browser when the proxy asks for them")
 	}
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "socks5") ||
 		u.Hostname() == "" || u.Opaque != "" {

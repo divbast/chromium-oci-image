@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/coder/websocket"
 )
@@ -242,24 +243,31 @@ func (c *client) Mark() int {
 // WaitEvent waits for an event at or past from that match says is the
 // one, and returns it.
 func (c *client) WaitEvent(ctx context.Context, from int, match func(message) bool) (message, error) {
+	m, _, err := c.waitEventAt(ctx, from, match)
+	return m, err
+}
+
+// waitEventAt is WaitEvent, and also returns where the event is among
+// the events kept.
+func (c *client) waitEventAt(ctx context.Context, from int, match func(message) bool) (message, int, error) {
 	for {
 		c.mu.Lock()
 		if i := slices.IndexFunc(c.events[from:], match); i >= 0 {
 			m := c.events[from+i]
 			c.mu.Unlock()
-			return m, nil
+			return m, from + i, nil
 		}
 		from = len(c.events)
 		changed, err := c.changed, c.readErr
 		c.mu.Unlock()
 		if err != nil {
-			return message{}, fmt.Errorf("%w: %w", errClosed, err)
+			return message{}, 0, fmt.Errorf("%w: %w", errClosed, err)
 		}
 		select {
 		case <-changed:
 		case <-c.done:
 		case <-ctx.Done():
-			return message{}, ctx.Err()
+			return message{}, 0, ctx.Err()
 		}
 	}
 }
@@ -422,6 +430,49 @@ func (c *client) NewContext(ctx context.Context, proxy, bypass string) (string, 
 		return "", err
 	}
 	return r.BrowserContextID, nil
+}
+
+// AnswerLogins has the page's requests paused, as Playwright's and
+// pyppeteer's authenticate do, through Fetch.enable with
+// handleAuthRequests, and answers each Fetch.authRequired with user and
+// pass, and lets every other paused request go on, until ctx ends. It
+// returns how many logins it has given so far.
+func (p *page) AnswerLogins(ctx context.Context, user, pass string) (func() int64, error) {
+	mark := p.c.Mark()
+	if _, err := p.c.Call(ctx, p.Session, "Fetch.enable", map[string]any{
+		"handleAuthRequests": true,
+		"patterns":           []map[string]any{{"urlPattern": "*"}},
+	}); err != nil {
+		return nil, err
+	}
+	var given atomic.Int64
+	go func() {
+		for from := mark; ; {
+			m, at, err := p.c.waitEventAt(ctx, from, func(m message) bool {
+				return m.SessionID == p.Session && (m.Method == "Fetch.requestPaused" || m.Method == "Fetch.authRequired")
+			})
+			if err != nil {
+				return
+			}
+			from = at + 1
+			var e struct{ RequestID string }
+			if json.Unmarshal(m.Params, &e) != nil {
+				continue
+			}
+			if m.Method == "Fetch.authRequired" {
+				given.Add(1)
+				_, _ = p.c.Call(ctx, p.Session, "Fetch.continueWithAuth", map[string]any{
+					"requestId": e.RequestID,
+					"authChallengeResponse": map[string]any{
+						"response": "ProvideCredentials", "username": user, "password": pass,
+					},
+				})
+				continue
+			}
+			_, _ = p.c.Call(ctx, p.Session, "Fetch.continueRequest", map[string]any{"requestId": e.RequestID})
+		}
+	}()
+	return given.Load, nil
 }
 
 // Goto navigates the page to u and waits for its load event. It returns
