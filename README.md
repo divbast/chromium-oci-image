@@ -557,6 +557,12 @@ and the components' update check, are sent to names that never resolve,
 and the image's filter drops them without looking them up or writing a
 log line. An open connection that loads nothing sends nothing.
 
+A page cannot send UDP either. Chromium's only way out is the image's
+filter, which carries TCP alone; QUIC, the UDP form of HTTP, is off; and
+the image's Chromium policy keeps WebRTC, which pages use for calls and
+which would otherwise send UDP straight to any STUN or TURN server a
+page names, to connections through the proxy alone.
+
 So Chromium's lists that its component updates would refresh, such as its
 list of revoked certificates, are as fresh as the Chromium in the image,
 and move only when the image does.

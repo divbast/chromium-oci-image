@@ -80,6 +80,8 @@ const (
 //	                    pyppeteer's authenticate do, over Fetch
 //	logins:more         at least one login was asked for and given
 //	pdf                 the page prints to a PDF
+//	wait:S              wait S seconds, for what a page does on its own
+//	titled:P            the page's title starts with P
 //	blocked:URL         URL is refused by Chromium's policy, whether
 //	                    Page.navigate or the page's own script goes
 //	                    there: no page of it loads
@@ -141,7 +143,7 @@ type sessionRun struct {
 func (s *sessionRun) run(ctx context.Context, name, value string) bool {
 	out := s.out
 	switch name {
-	case "goto", "title", "shot", "crash", "hold", "login", "blocked", "pdf":
+	case "goto", "title", "titled", "shot", "crash", "hold", "login", "blocked", "pdf":
 		if s.p == nil {
 			out.Record(false, "step "+name, "an open page", "no page: open one first")
 			return false
@@ -216,6 +218,19 @@ func (s *sessionRun) run(ctx context.Context, name, value string) bool {
 		s.logins = given
 	case "blocked":
 		s.blocked(ctx, value)
+	case "wait":
+		secs, err := strconv.Atoi(value)
+		if err != nil || secs < 1 {
+			out.Record(false, "step wait", "wait:S, S at least 1", value)
+			return false
+		}
+		select {
+		case <-time.After(time.Duration(secs) * time.Second):
+		case <-ctx.Done():
+		}
+	case "titled":
+		got, err := s.p.EvalString(ctx, "document.title")
+		out.Record(err == nil && strings.HasPrefix(got, value), "the page's title starts with "+value, value, fmt.Sprintf("%q, %v", got, err))
 	case "pdf":
 		data, err := s.p.PDF(ctx)
 		out.Record(err == nil && bytes.HasPrefix(data, []byte("%PDF-")), "the page prints to a PDF", "a PDF",

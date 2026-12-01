@@ -140,13 +140,23 @@ this project's one record of LLM involvement.
   Chromium reads (its binary names `/etc/chromium/policies`); its
   `URLBlocklist` refuses `chrome://`, `chrome-untrusted://`,
   `chrome-search://`, `chrome-extension://`, `devtools://`, `file://`
-  and `view-source:`, with `about:blank` allowed. It is copied after
+  and `view-source:`, with `about:blank` allowed, and it sets
+  `WebRtcIPHandling` (below). It is copied after
   `prune`, which never sees it. `TestInternalPagesBlocked` sends a page
   to `chrome://inspect`, `file:///proc/1/status` and the rest, by
   `Page.navigate` and by the page's own script, and holds each to
   `net::ERR_BLOCKED_BY_ADMINISTRATOR` and Chromium's "This page is
   blocked" page; without the policy, each loaded. A screenshot and
   `Page.printToPDF` still work
+- **No UDP leaves a session.** The filter carries TCP alone, QUIC is off
+  (`--disable-quic`), and the policy's `WebRtcIPHandling` is
+  `disable_non_proxied_udp`. The command-line switch
+  `--force-webrtc-ip-handling-policy=disable_non_proxied_udp`, which
+  argv still carries, was not enough on its own: a page gathering
+  WebRTC candidates sent STUN and TURN datagrams straight to the
+  server it named until the policy said the same. `TestNoUDPLeavesSession`
+  holds every style, headless and headful, to no datagram reaching the
+  fixture's UDP listener
 - **Nothing may add a shell or a package manager to the final image.** The
   runtime is DHI's static image with glibc, and Chromium's packages bring
   no shell; the patching of what they do bring moves to the images'

@@ -31,6 +31,9 @@ const (
 	socksPort          = 1080
 	httpLoginProxyPort = 8082
 	socksLoginPort     = 1081
+	// udpPort takes UDP, as a STUN or TURN server would, and logs each
+	// datagram: a session must never send one
+	udpPort = 3478
 )
 
 // The login the fixture's login proxies want. The password holds a colon,
@@ -64,7 +67,7 @@ const pageHeight = 3000
 // wants it by RFC 1929, and logs a wrong one.
 func fixture(ctx context.Context, _ *probekit.Output, _ []string) error {
 	logger := log.New(&lineWriter{}, "", 0)
-	errs := make(chan error, 5)
+	errs := make(chan error, 6)
 	var lc net.ListenConfig
 	listen := func(port int) (net.Listener, error) {
 		return lc.Listen(ctx, "tcp", ":"+strconv.Itoa(port))
@@ -93,6 +96,11 @@ func fixture(ctx context.Context, _ *probekit.Output, _ []string) error {
 		srv := &http.Server{Handler: h, ReadHeaderTimeout: 10 * time.Second}
 		errs <- srv.Serve(l)
 	}
+	udp, err := lc.ListenPacket(ctx, "udp", ":"+strconv.Itoa(udpPort))
+	if err != nil {
+		return err
+	}
+	go func() { errs <- serveUDP(udp, logger) }()
 	go serve(pages, pageServer(logger))
 	go serve(proxy, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		logger.Printf("fixture: the http proxy took %s %s", r.Method, r.Host)
@@ -130,6 +138,19 @@ func pageServer(logger *log.Logger) http.Handler {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = fmt.Fprintf(w, `<!doctype html><title>%s</title>
 <body style="margin:0"><div style="height:%dpx;background:linear-gradient(#fff,#06c)">fixture page</div>`, fixtureTitle, pageHeight)
+	})
+	mux.HandleFunc("/webrtc", func(w http.ResponseWriter, r *http.Request) {
+		logger.Printf("fixture: the page server took %s %s", r.Method, r.URL.Path)
+		// The fixture's own address, as this connection reached it, so
+		// the page names its STUN and TURN servers with no lookup
+		host := "127.0.0.1"
+		if a, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr); ok {
+			if h, _, err := net.SplitHostPort(a.String()); err == nil {
+				host = h
+			}
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = fmt.Fprintf(w, webrtcPage, fixtureTitle, html.EscapeString(net.JoinHostPort(host, strconv.Itoa(udpPort))))
 	})
 	mux.HandleFunc("/headers", func(w http.ResponseWriter, r *http.Request) {
 		// The Proxy- headers the page server was sent, by name, in the
@@ -266,6 +287,36 @@ func socksHandshake(c net.Conn, login bool) (string, error) {
 		return "", err
 	}
 	return net.JoinHostPort(host, strconv.Itoa(int(binary.BigEndian.Uint16(port[:])))), nil
+}
+
+// webrtcPage gathers WebRTC candidates against a STUN and a TURN server,
+// at the address it is given, which is the fixture's UDP listener, and
+// says in its title once gathering ends, or 5 seconds pass.
+const webrtcPage = `<!doctype html><title>%s</title><script>
+const server = "%s";
+const pc = new RTCPeerConnection({iceServers: [
+  {urls: "stun:" + server},
+  {urls: "turn:" + server + "?transport=udp", username: "u", credential: "p"},
+]});
+let n = 0;
+pc.onicecandidate = e => { if (e.candidate) n++; };
+const done = () => { document.title = "webrtc done: " + n + " candidates"; };
+pc.onicegatheringstatechange = () => { if (pc.iceGatheringState === "complete") done(); };
+setTimeout(done, 5000);
+pc.createDataChannel("x");
+pc.createOffer().then(o => pc.setLocalDescription(o));
+</script>`
+
+// serveUDP logs every datagram c takes, with where it came from.
+func serveUDP(c net.PacketConn, logger *log.Logger) error {
+	buf := make([]byte, 2048)
+	for {
+		n, from, err := c.ReadFrom(buf)
+		if err != nil {
+			return err
+		}
+		logger.Printf("fixture: the udp listener took %d bytes from %s", n, from)
+	}
 }
 
 // socksLogin picks the user name and password method, which the client

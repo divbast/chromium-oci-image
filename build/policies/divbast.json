@@ -8,5 +8,6 @@
     "file://*",
     "view-source:*"
   ],
-  "URLAllowlist": ["about:blank"]
+  "URLAllowlist": ["about:blank"],
+  "WebRtcIPHandling": "disable_non_proxied_udp"
 }
