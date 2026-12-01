@@ -579,7 +579,8 @@ into the browser. So the image ships a Chromium policy,
 `chrome-extension://`, `devtools://`, `file://` and `view-source:`
 addresses. A client that opens one, or a page that sends itself to one,
 gets Chromium's "This page is blocked" page instead, with nothing of
-what was asked for. `about:blank` and pages on the network load as
+what was asked for. `about:blank`, `chrome://headless`, the empty page
+Chromium starts on without a window, and pages on the network load as
 before, and so do screenshots and printing to PDF.
 
 ### Logs

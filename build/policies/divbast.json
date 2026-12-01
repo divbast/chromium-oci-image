@@ -8,6 +8,6 @@
     "file://*",
     "view-source:*"
   ],
-  "URLAllowlist": ["about:blank"],
+  "URLAllowlist": ["about:blank", "chrome://headless"],
   "WebRtcIPHandling": "disable_non_proxied_udp"
 }

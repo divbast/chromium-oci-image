@@ -140,7 +140,10 @@ this project's one record of LLM involvement.
   Chromium reads (its binary names `/etc/chromium/policies`); its
   `URLBlocklist` refuses `chrome://`, `chrome-untrusted://`,
   `chrome-search://`, `chrome-extension://`, `devtools://`, `file://`
-  and `view-source:`, with `about:blank` allowed, and it sets
+  and `view-source:`, with `about:blank` allowed, and
+  `chrome://headless`, the empty page headless Chromium starts on, which
+  `--dump-dom` needs (with it blocked, `TestSandboxUnderProfile` printed
+  no DOM); and it sets
   `WebRtcIPHandling` (below). It is copied after
   `prune`, which never sees it. `TestInternalPagesBlocked` sends a page
   to `chrome://inspect`, `file:///proc/1/status` and the rest, by
