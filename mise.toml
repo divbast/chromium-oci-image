@@ -8,9 +8,6 @@
 "aqua:hadolint/hadolint" = "2.15.1"
 "aqua:koalaman/shellcheck" = "0.11.0"
 "aqua:mvdan/sh" = "3.14.1"
-# The Python layer's demo: ruff formats and lints it, and ty type-checks it
-"aqua:astral-sh/ruff" = "0.17.6"
-"aqua:astral-sh/ty" = "0.0.112"
 "aqua:rhysd/actionlint" = "1.7.12"
 "pipx:reuse" = "6.3.0"
 "aqua:casey/just" = "1.59.0"
@@ -29,8 +26,6 @@
 # The toolchain is the one pinned above, never one go.mod's toolchain line
 # would download
 GOTOOLCHAIN = "local"
-# A PHP app made from the template keeps Composer's vendor/ at the module
-# root, and with a require in go.mod Go would take it for a Go vendor
-# directory and refuse to build. readonly is the default outside vendor
-# mode, and still refuses to edit go.mod.
+# Go never edits go.mod or go.sum on its own: a requirement they lack
+# fails the command instead of being added.
 GOFLAGS = "-mod=readonly"
