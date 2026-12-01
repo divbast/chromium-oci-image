@@ -2,14 +2,24 @@
 // SPDX-FileCopyrightText: 2026 Aryan Ameri <github@aryan.ameri.coffee>
 
 // Command probe is the acceptance suite's own probe: what a test needs
-// done inside the launcher's container that divbast's core probe does not
-// do. The harness builds it static, for the image's architecture, and
-// mounts it read-only at /divbast/probe/app, and a test runs it in the
-// container under test, beside the launcher.
+// done inside a container that divbast's core probe does not do. The
+// harness builds it static, for the image's architecture, and mounts it
+// read-only at /divbast/probe/app. A test runs it in the launcher's
+// container, beside the launcher, as the clients changedetection.io uses
+// would connect; or as the PID 1 of a container of its own, the fixture.
 //
 // Usage:
 //
 //	probe idle-session <token> <seconds> [proxy]
+//	probe session <token> <style> <query> <step>...
+//	probe handshake <query> <status> <body>
+//	probe limits <token> queue|refuse [seconds]
+//	probe churn <token> <n> <parallel>
+//	probe leftovers <seconds>
+//	probe mkfile <name>
+//	probe waitfile <name> <seconds>
+//	probe fill
+//	probe fixture
 //
 // idle-session connects to the launcher on 127.0.0.1:3000 with the token,
 // opens one blank page, and holds the connection for that many seconds
@@ -17,6 +27,13 @@
 // proxy last, it first listens on loopback as the connection's proxy,
 // named in the URL as --proxy-server, which closes each connection it
 // takes, and records how many reached it: none should.
+//
+// session speaks CDP as Playwright or pyppeteer does, and runs the steps
+// its doc comment lists; handshake checks how the launcher answers one
+// connection URL; limits and churn run many connections at once;
+// leftovers checks what is left once sessions end; mkfile makes a file
+// in /tmp, waitfile waits for one, and fill fills /tmp. fixture serves the pages, and is the HTTP and SOCKS5 proxies,
+// the tests load through the launcher.
 package main
 
 import (
@@ -37,6 +54,15 @@ import (
 func main() {
 	os.Exit(probekit.Main(context.Background(), map[string]probekit.Command{
 		"idle-session": {Args: []string{"token", "seconds"}, Variadic: true, Run: idleSession},
+		"session":      {Args: []string{"token", "style", "query", "step"}, Variadic: true, Run: session},
+		"handshake":    {Args: []string{"query", "status", "body"}, Run: handshake},
+		"limits":       {Args: []string{"token", "mode"}, Variadic: true, Run: limits},
+		"churn":        {Args: []string{"token", "n", "parallel"}, Run: churn},
+		"leftovers":    {Args: []string{"seconds"}, Run: leftovers},
+		"mkfile":       {Args: []string{"name"}, Run: mkfile},
+		"waitfile":     {Args: []string{"name", "seconds"}, Run: waitfile},
+		"fill":         {Run: fill},
+		"fixture":      {Run: fixture},
 	}, os.Args[1:], os.Stdout, os.Stderr))
 }
 
