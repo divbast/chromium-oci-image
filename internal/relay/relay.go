@@ -7,11 +7,13 @@
 // What the browser sends reaches the client untouched, in order. What the
 // client sends is read as a CDP command first, and passes byte for byte
 // but for one: Target.createBrowserContext, whose proxyServer is the one
-// place a client may name a proxy. That proxy is handed to a filter of
-// its own, which chains to it, and the browser is given that filter
-// instead, with nothing bypassing it. Any other command that names a
-// proxy anywhere is answered with a CDP error and goes no further, so no
-// browser context can reach the network but through a filter.
+// place a client may name a proxy. That proxy, with the client's
+// proxyBypassList, is handed to a filter of its own, which chains to it
+// and connects to the bypass hosts itself, checked; the browser is given
+// that filter instead, with nothing bypassing it. Any other command that
+// names a proxy anywhere, but in a header name, is answered with a CDP
+// error and goes no further, so no browser context can reach the network
+// but through a filter.
 package relay
 
 import (
@@ -26,7 +28,13 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/divbast/chromium-oci-image/internal/browser"
+	"github.com/divbast/chromium-oci-image/internal/egress"
 )
+
+// ErrProxyNotPublic is what a newFilter wraps in its error when it
+// refuses a proxy server for not being on the public internet, so that
+// the client is told so.
+var ErrProxyNotPublic = errors.New("the proxy server is not on the public internet")
 
 // readLimit is the largest message either side may send: Playwright's own
 // limit, 256 MiB.
@@ -44,6 +52,10 @@ const (
 	msgProxyElsewhere = "divbast-chromium: proxy settings are only accepted in Target.createBrowserContext"
 	msgProxyFields    = "divbast-chromium: Target.createBrowserContext takes a proxy only as proxyServer, one http://, https:// or socks5:// host:port, with proxyBypassList beside it"
 	msgProxyRefused   = "divbast-chromium: this proxy server was refused; a proxy must be on the public internet"
+	msgFilterFailed   = "divbast-chromium: the proxy could not be set up for this browser context"
+	// msgBypassPrefix comes before the error naming the rule that
+	// cannot be honoured.
+	msgBypassPrefix = "divbast-chromium: proxyBypassList was refused: "
 )
 
 // The log lines, one for each fault. None carries what the client sent.
@@ -53,7 +65,9 @@ const (
 	logTooBig         = "divbast-chromium: closed a connection: a message was larger than " + tooBig
 	logProxyElsewhere = "divbast-chromium: refused a CDP command that sets a proxy outside Target.createBrowserContext"
 	logProxyFields    = "divbast-chromium: refused a browser context whose proxy settings are not one proxyServer of http://, https:// or socks5:// and a host:port"
-	logProxyRefused   = "divbast-chromium: refused a browser context whose proxy server the egress filter did not accept"
+	logProxyRefused   = "divbast-chromium: refused a browser context whose proxy server is not on the public internet"
+	logFilterFailed   = "divbast-chromium: refused a browser context: the egress filter for its proxy could not be started"
+	logBypass         = "divbast-chromium: refused a browser context whose proxyBypassList has a rule that cannot be honoured exactly"
 )
 
 // Accept accepts a client's websocket as the relay serves it: with
@@ -64,11 +78,12 @@ func Accept(w http.ResponseWriter, r *http.Request) (*websocket.Conn, error) {
 }
 
 // Serve relays CDP between client and b's DevTools websocket until either
-// side ends, or ctx does. newFilter starts an egress filter that chains
-// to upstream, for one browser context, and returns its address on
-// loopback. Serve logs each fault in one line, and returns an error only
+// side ends, or ctx does. newFilter starts an egress filter for one
+// browser context, which chains to upstream but for the targets bypass
+// names, and returns its address on loopback; its error wraps
+// ErrProxyNotPublic when that is why it refused. Serve logs each fault in one line, and returns an error only
 // when the browser could not be reached.
-func Serve(ctx context.Context, client *websocket.Conn, b *browser.Browser, newFilter func(upstream *url.URL) (addr string, err error)) error {
+func Serve(ctx context.Context, client *websocket.Conn, b *browser.Browser, newFilter func(upstream *url.URL, bypass *egress.Bypass) (addr string, err error)) error {
 	r := &relay{devTools: b.DevToolsURL, newFilter: newFilter, logf: log.Printf, limit: readLimit}
 	return r.serve(ctx, client)
 }
@@ -76,7 +91,7 @@ func Serve(ctx context.Context, client *websocket.Conn, b *browser.Browser, newF
 // relay is what Serve uses that the tests change.
 type relay struct {
 	devTools  string
-	newFilter func(upstream *url.URL) (addr string, err error)
+	newFilter func(upstream *url.URL, bypass *egress.Bypass) (addr string, err error)
 	logf      func(format string, args ...any)
 	limit     int64 // the largest message either side may send
 }
@@ -196,7 +211,7 @@ func (r *relay) check(data []byte) (forward, reply []byte, err error) {
 	if !c.proxyOnlyAsAsked() {
 		return r.refuse(c, logProxyFields, msgProxyFields)
 	}
-	server, ok := c.proxyParams()
+	server, list, ok := c.proxyParams()
 	if !ok {
 		return r.refuse(c, logProxyFields, msgProxyFields)
 	}
@@ -204,9 +219,19 @@ func (r *relay) check(data []byte) (forward, reply []byte, err error) {
 	if err != nil {
 		return r.refuse(c, logProxyFields, msgProxyFields)
 	}
-	addr, err := r.newFilter(upstream)
+	// With no list, the filter applies Chromium's implicit rules, as
+	// Chromium would
+	bypass, err := egress.ParseBypass(list)
 	if err != nil {
+		// The error quotes the client's own rule, back to the client alone
+		return r.refuse(c, logBypass, msgBypassPrefix+err.Error())
+	}
+	addr, err := r.newFilter(upstream, bypass)
+	switch {
+	case errors.Is(err, ErrProxyNotPublic):
 		return r.refuse(c, logProxyRefused, msgProxyRefused)
+	case err != nil:
+		return r.refuse(c, logFilterFailed, msgFilterFailed)
 	}
 	out, err := c.withProxy(addr)
 	if err != nil {

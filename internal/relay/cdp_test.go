@@ -88,6 +88,16 @@ func TestParseCommandProxyKeys(t *testing.T) {
 		"a value, not a key": {
 			msg: `{"id":3,"method":"Runtime.evaluate","params":{"expression":"proxyServer","source":"Proxy"}}`,
 		},
+		"a header map": {
+			msg: `{"id":3,"method":"Network.setExtraHTTPHeaders","params":{"headers":{"X-Proxy-Token":"t"}}}`,
+		},
+		"a header array": {
+			msg: `{"id":3,"method":"Fetch.continueRequest","params":{"requestId":"r","headers":[{"name":"X-Proxy-Token","value":"t"}]}}`,
+		},
+		"a header map in another method": {
+			msg:       `{"id":3,"method":"Page.navigate","params":{"headers":{"X-Proxy-Token":"t"}}}`,
+			elsewhere: true,
+		},
 		"Fetch's proxy credentials": {
 			msg: `{"id":9,"sessionId":"S","method":"Fetch.continueWithAuth","params":{"requestId":"r","authChallengeResponse":{"response":"ProvideCredentials","username":"u","password":"p"}}}`,
 		},

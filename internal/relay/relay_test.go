@@ -20,6 +20,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/divbast/chromium-oci-image/internal/browser"
+	"github.com/divbast/chromium-oci-image/internal/egress"
 )
 
 // waitFor bounds every wait in these tests, so a test that goes wrong
@@ -130,18 +131,34 @@ func (b *fakeBrowser) nothing(t *testing.T) {
 // filters is a fake filter factory: it records each upstream it is
 // asked for, and refuses one on a private address.
 type filters struct {
-	mu   sync.Mutex
-	asks []string
+	mu       sync.Mutex
+	asks     []string
+	bypasses []*egress.Bypass
 }
 
-func (f *filters) newFilter(upstream *url.URL) (string, error) {
+func (f *filters) newFilter(upstream *url.URL, bypass *egress.Bypass) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.asks = append(f.asks, upstream.String())
-	if strings.HasPrefix(upstream.Hostname(), "10.") {
-		return "", errors.New("the proxy is not on the public internet")
+	f.bypasses = append(f.bypasses, bypass)
+	switch {
+	case strings.HasPrefix(upstream.Hostname(), "10."):
+		return "", fmt.Errorf("the proxy %s: %w", upstream.Hostname(), ErrProxyNotPublic)
+	case upstream.Hostname() == "broken.example":
+		return "", errors.New("could not listen")
 	}
 	return filterAddr, nil
+}
+
+// bypass is the bypass list the filter for the nth context was given.
+func (f *filters) bypass(t *testing.T, n int) *egress.Bypass {
+	t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if n >= len(f.bypasses) || f.bypasses[n] == nil {
+		t.Fatalf("filter %d was given no bypass list", n)
+	}
+	return f.bypasses[n]
 }
 
 func (f *filters) asked() []string {
@@ -294,6 +311,78 @@ func TestCreateContextProxyRewritten(t *testing.T) {
 	if a := s.filters.asked(); len(a) != 1 || a[0] != "http://proxy.example:3128" {
 		t.Fatalf("filters were asked for %q", a)
 	}
+	// The client's bypass list reaches the filter, which decides by it
+	b := s.filters.bypass(t, 0)
+	for host, want := range map[string]bool{"printer.lan": true, "example.com": false, "localhost": false} {
+		if got := b.Matches(host, 443); got != want {
+			t.Errorf("the filter's bypass list: Matches(%q) = %v, want %v", host, got, want)
+		}
+	}
+}
+
+// TestCreateContextNoBypassList is a proxy with no bypass list: the
+// filter gets Chromium's implicit rules, as Chromium would apply them,
+// and Chromium still sees exactly <-loopback>.
+func TestCreateContextNoBypassList(t *testing.T) {
+	t.Parallel()
+	s := start(t, nil)
+	s.write(t, `{"id":3,"method":"Target.createBrowserContext","params":{"proxyServer":"http://proxy.example:3128"}}`)
+	f := s.browser.next(t)
+	if !strings.Contains(string(f.data), `"proxyBypassList":"<-loopback>"`) {
+		t.Fatalf("the browser was sent %s", f.data)
+	}
+	b := s.filters.bypass(t, 0)
+	if !b.Matches("localhost", 80) || b.Matches("example.com", 80) {
+		t.Fatal("the filter's bypass list is not Chromium's implicit rules")
+	}
+}
+
+func TestCreateContextBadBypassRefused(t *testing.T) {
+	t.Parallel()
+	for name, list := range map[string]string{
+		"a scheme":             "<-loopback>,http://a.example",
+		"the ? wildcard":       "a?.example",
+		"a short IPv4 address": "127.1",
+		"a bracketed range":    "[fefe::]/40",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := start(t, nil)
+			s.write(t, `{"id":7,"method":"Target.createBrowserContext","params":{"proxyServer":"http://proxy.example:3128","proxyBypassList":`+strconvQuote(list)+`}}`)
+			got := s.readText(t)
+			var reply struct {
+				ID    int `json:"id"`
+				Error struct {
+					Code    int    `json:"code"`
+					Message string `json:"message"`
+				} `json:"error"`
+			}
+			if err := json.Unmarshal([]byte(got), &reply); err != nil {
+				t.Fatal(err)
+			}
+			if reply.ID != 7 || reply.Error.Code != -32000 || !strings.HasPrefix(reply.Error.Message, msgBypassPrefix+"the rule ") {
+				t.Fatalf("the client was sent %s", got)
+			}
+			s.browser.nothing(t)
+			if a := s.filters.asked(); len(a) != 0 {
+				t.Fatalf("filters were asked for %q", a)
+			}
+			lines := s.logs.all()
+			if len(lines) != 1 || lines[0] != logBypass {
+				t.Fatalf("logged %q", lines)
+			}
+		})
+	}
+}
+
+func TestCreateContextFilterFailed(t *testing.T) {
+	t.Parallel()
+	s := start(t, nil)
+	s.write(t, `{"id":7,"method":"Target.createBrowserContext","params":{"proxyServer":"http://broken.example:3128"}}`)
+	s.refused(t, msgFilterFailed)
+	if lines := s.logs.all(); len(lines) != 1 || lines[0] != logFilterFailed {
+		t.Fatalf("logged %q", lines)
+	}
 }
 
 func TestCreateContextWithoutProxyPassed(t *testing.T) {
@@ -332,6 +421,9 @@ func TestCreateContextPrivateProxyRefused(t *testing.T) {
 	s.refused(t, msgProxyRefused)
 	if a := s.filters.asked(); len(a) != 1 || a[0] != "http://10.0.0.5:3128" {
 		t.Fatalf("filters were asked for %q", a)
+	}
+	if lines := s.logs.all(); len(lines) != 1 || lines[0] != logProxyRefused {
+		t.Fatalf("logged %q", lines)
 	}
 	// The connection goes on
 	s.write(t, `{"id":8,"method":"Browser.getVersion"}`)
@@ -401,6 +493,51 @@ func TestNestedProxyFieldRefused(t *testing.T) {
 		"in an object": `{"id":7,"method":"Emulation.setUserAgentOverride","params":{"userAgent":"x","userAgentMetadata":{"brands":[],"proxy":{"server":"x"}}}}`,
 		"in an array":  `{"id":7,"method":"Network.setCookies","params":{"cookies":[{"name":"a","value":"b"},{"httpProxy":"x"}]}}`,
 		"deep":         `{"id":7,"method":"Runtime.callFunctionOn","params":{"arguments":[{"value":{"a":{"b":[[{"socksProxy":1}]]}}}]}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := start(t, nil)
+			s.write(t, m)
+			s.refused(t, msgProxyElsewhere)
+		})
+	}
+}
+
+// TestHeaderMapsPassed holds header names to be data: a header named with
+// "proxy" in it passes in each command that carries headers.
+func TestHeaderMapsPassed(t *testing.T) {
+	t.Parallel()
+	s := start(t, nil)
+	msgs := []string{
+		`{"id":21,"sessionId":"S1","method":"Network.setExtraHTTPHeaders","params":{"headers":{"X-Proxy-Token":"t","Accept-Language":"en"}}}`,
+		`{"id":22,"sessionId":"S1","method":"Fetch.continueRequest","params":{"requestId":"r","headers":[{"name":"X-Proxy-Token","value":"t"}]}}`,
+		`{"id":23,"sessionId":"S1","method":"Fetch.fulfillRequest","params":{"requestId":"r","responseCode":204,"responseHeaders":[{"name":"Proxy-Status","value":"x"}],"body":""}}`,
+		`{"id":24,"sessionId":"S1","method":"Fetch.continueResponse","params":{"requestId":"r","responseHeaders":[{"name":"Proxy-Status","value":"x"}]}}`,
+		// A map's keys are data however they are written
+		`{"id":25,"sessionId":"S1","method":"Network.setExtraHTTPHeaders","params":{"headers":{"proxyServer":"x"}}}`,
+	}
+	for _, m := range msgs {
+		s.write(t, m)
+	}
+	for _, m := range msgs {
+		if f := s.browser.next(t); string(f.data) != m {
+			t.Fatalf("the browser was sent %s, want %s", f.data, m)
+		}
+	}
+}
+
+// TestProxyBesideHeadersRefused holds that only the header map itself is
+// data: a proxy key elsewhere in the same command, or a headers field in
+// a command that has no such map, is refused.
+func TestProxyBesideHeadersRefused(t *testing.T) {
+	t.Parallel()
+	for name, m := range map[string]string{
+		"beside the map":       `{"id":7,"method":"Network.setExtraHTTPHeaders","params":{"headers":{},"proxyServer":"http://p.example"}}`,
+		"nested beside it":     `{"id":7,"method":"Fetch.continueRequest","params":{"requestId":"r","x":{"proxyServer":"http://p.example"},"headers":[]}}`,
+		"another method":       `{"id":7,"method":"Page.navigate","params":{"url":"https://example.com/","headers":{"proxyServer":"http://p.example"}}}`,
+		"another field":        `{"id":7,"method":"Fetch.fulfillRequest","params":{"requestId":"r","headers":[{"proxy":"x"}]}}`,
+		"outside params":       `{"id":7,"method":"Network.setExtraHTTPHeaders","params":{"headers":{}},"headers":{"proxy":"x"}}`,
+		"a nested headers key": `{"id":7,"method":"Network.setExtraHTTPHeaders","params":{"x":{"headers":{"proxyServer":"x"}}}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
