@@ -11,9 +11,9 @@
 // proxyBypassList, is handed to a filter of its own, which chains to it
 // and connects to the bypass hosts itself, checked; the browser is given
 // that filter instead, with nothing bypassing it. Any other command that
-// names a proxy anywhere, but in a header name, is answered with a CDP
-// error and goes no further, so no browser context can reach the network
-// but through a filter. So does every command that would carry commands
+// names a proxy anywhere, in its method's name or, but in a header name,
+// in its fields, is answered with a CDP error and goes no further, so no
+// browser context can reach the network but through a filter. So does every command that would carry commands
 // the relay cannot read, such as a session that is not flattened, or
 // open a way out it cannot see.
 package relay
@@ -246,7 +246,9 @@ func (r *relay) check(data []byte) (forward, reply []byte, err error) {
 		return r.refuse(c, logNotFlattened, msgNotFlattened)
 	}
 	if c.method != createContext {
-		if len(c.paramProxyKeys) > 0 || c.otherProxy {
+		// A method named for a proxy is refused whatever it carries: one
+		// Chrome adds may set a proxy in a shape no key here names
+		if namesProxy(c.method) || len(c.paramProxyKeys) > 0 || c.otherProxy {
 			return r.refuse(c, logProxyElsewhere, msgProxyElsewhere)
 		}
 		return data, nil, nil

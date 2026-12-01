@@ -486,6 +486,27 @@ func TestUnknownProxyFieldRefused(t *testing.T) {
 	}
 }
 
+// TestProxyNamedMethodRefused: a method whose name holds "proxy", in any
+// case, is refused as one that sets a proxy outside
+// Target.createBrowserContext, whatever its params hold, so a method
+// Chrome may add that sets a proxy in a shape the relay cannot read
+// never reaches the browser.
+func TestProxyNamedMethodRefused(t *testing.T) {
+	t.Parallel()
+	for _, m := range []string{
+		`{"id":7,"method":"X.setProxyConfig","params":{"config":{}}}`,
+		`{"id":7,"method":"Network.PROXY","params":{}}`,
+		`{"id":7,"method":"Browser.clearproxysettings"}`,
+	} {
+		t.Run(m, func(t *testing.T) {
+			t.Parallel()
+			s := start(t, nil)
+			s.write(t, m)
+			s.refused(t, msgProxyElsewhere)
+		})
+	}
+}
+
 func TestNestedProxyFieldRefused(t *testing.T) {
 	t.Parallel()
 	for name, m := range map[string]string{
