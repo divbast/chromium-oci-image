@@ -586,8 +586,7 @@ func listen(t *testing.T) net.Listener {
 }
 
 // TestUpstreamProxyPrivateRefused is an upstream proxy, of each kind, at a
-// private address: the filter refuses before dialing anything. A literal
-// private target is refused even through a public proxy.
+// private address: the filter refuses before dialing anything.
 func TestUpstreamProxyPrivateRefused(t *testing.T) {
 	t.Parallel()
 	for _, upstream := range []string{"http://proxy.example:3128", "https://proxy.example", "socks5://proxy.example:1080"} {
@@ -613,23 +612,238 @@ func TestUpstreamProxyPrivateRefused(t *testing.T) {
 			}
 		})
 	}
-	t.Run("private literal target", func(t *testing.T) {
+}
+
+// TestUpstreamProxyGetsEveryTarget holds that, with a chosen proxy, the
+// proxy decides where its clients may go: a private address given as the
+// target goes to the proxy unchecked, by HTTP CONNECT and by SOCKS5 alike.
+func TestUpstreamProxyGetsEveryTarget(t *testing.T) {
+	t.Parallel()
+	creds := url.UserPassword("user", "pa:ss")
+	t.Run("http", func(t *testing.T) {
 		t.Parallel()
+		b := backend(t)
+		pl := listen(t)
+		var p fakeHTTPProxy
+		go p.serve(t, pl, hostOf(t, b))
 		r := resolver(map[string][]string{"proxy.example": {publicIP}})
-		d := &testDialer{}
+		d := &testDialer{routes: map[string]string{publicIP + ":3128": pl.Addr().String()}}
 		var l logLines
-		addr := start(t, false, "http://proxy.example:3128", r, d, &l)
-		_, _, status := connect(t, addr, "10.0.0.1:443")
-		if status != http.StatusForbidden {
-			t.Errorf("CONNECT answered %d, want 403", status)
+		u, _ := url.Parse("http://proxy.example:3128")
+		f, err := New(false, u, r)
+		if err != nil {
+			t.Fatal(err)
 		}
-		if got := d.addresses(); len(got) != 0 {
-			t.Errorf("dialed %v, want nothing", got)
+		f.Dial, f.Credentials, f.Logf = d.dial, creds, l.logf
+		addr := startWith(t, f)
+		c, br, status := connect(t, addr, "10.0.0.1:443")
+		if status != http.StatusOK {
+			t.Fatalf("CONNECT answered %d, want 200", status)
 		}
-		if got := l.all(); !slices.Equal(got, []string{fmt.Sprintf(refusedLine, "10.0.0.1")}) {
-			t.Errorf("logged %q", got)
+		if got := getThrough(t, c, br, "10.0.0.1"); !strings.HasPrefix(got, "target=/through") {
+			t.Errorf("through the chain: %q", got)
+		}
+		if status, _ := plainGet(t, addr, "http://192.168.1.1/x", ""); status != http.StatusOK {
+			t.Errorf("plain GET answered %d, want 200", status)
+		}
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if want := []string{"CONNECT 10.0.0.1:443", "GET http://192.168.1.1/x"}; !slices.Equal(p.targets, want) {
+			t.Errorf("the proxy was asked for %q, want %q", p.targets, want)
+		}
+		if got := l.all(); len(got) != 0 {
+			t.Errorf("logged %q, want nothing", got)
 		}
 	})
+	t.Run("socks5", func(t *testing.T) {
+		t.Parallel()
+		b := backend(t)
+		pl := listen(t)
+		var p fakeSOCKS5
+		go p.serve(t, pl, hostOf(t, b))
+		r := resolver(map[string][]string{"proxy.example": {publicIP}})
+		d := &testDialer{routes: map[string]string{publicIP + ":1080": pl.Addr().String()}}
+		var l logLines
+		u, _ := url.Parse("socks5://proxy.example:1080")
+		f, err := New(false, u, r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.Dial, f.Credentials, f.Logf = d.dial, creds, l.logf
+		addr := startWith(t, f)
+		c, br, status := connect(t, addr, "127.0.0.1:443")
+		if status != http.StatusOK {
+			t.Fatalf("CONNECT answered %d, want 200", status)
+		}
+		if got := getThrough(t, c, br, "127.0.0.1"); !strings.HasPrefix(got, "target=/through") {
+			t.Errorf("through the chain: %q", got)
+		}
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if want := []string{"127.0.0.1:443"}; !slices.Equal(p.targets, want) {
+			t.Errorf("the proxy was asked for %q, want %q", p.targets, want)
+		}
+		if got := l.all(); len(got) != 0 {
+			t.Errorf("logged %q, want nothing", got)
+		}
+	})
+}
+
+// secrets are the paths, queries and credentials the failure tests send,
+// none of which may reach a log line.
+var secrets = []string{"secret-path", "token", "s3cr3t", "hunter2", "user:", "pa:ss", "other-secret", "api_key", "k3y", "frag", "evil"}
+
+func checkNoSecrets(t *testing.T, lines []string) {
+	t.Helper()
+	for _, line := range lines {
+		for _, secret := range secrets {
+			if strings.Contains(line, secret) {
+				t.Errorf("log line %q carries %q", line, secret)
+			}
+		}
+	}
+}
+
+// TestFailuresLogged is each way a connection can fail after its request
+// is read: 502 and one line naming the host, and the proxy, alone.
+func TestFailuresLogged(t *testing.T) {
+	t.Parallel()
+	const probeURL = "http://user:hunter2@%s/secret-path?token=s3cr3t"
+	for _, tc := range []struct {
+		name, upstream, host, want string
+		badCreds, tunnel           bool
+	}{
+		{
+			name: "name does not resolve", host: "nowhere.example",
+			want: "divbast-chromium: could not reach nowhere.example: its name does not resolve",
+		},
+		{
+			name: "no address answers", host: "public.example",
+			want: "divbast-chromium: could not reach public.example: none of its addresses answered",
+		},
+		{
+			name: "proxy name does not resolve", upstream: "http://noproxy.example:3128", host: "site.example",
+			want: "divbast-chromium: could not reach the proxy noproxy.example: its name does not resolve",
+		},
+		{
+			name: "proxy does not answer", upstream: "socks5://proxy.example:1080", host: "site.example",
+			want: "divbast-chromium: could not reach the proxy proxy.example: none of its addresses answered",
+		},
+		{
+			name: "HTTP proxy refuses the credentials", upstream: "http://proxy.example:3128", host: "site.example",
+			badCreds: true, tunnel: true,
+			want: "divbast-chromium: could not reach site.example through the proxy proxy.example: the proxy answered 407",
+		},
+		{
+			name: "SOCKS5 proxy refuses the credentials", upstream: "socks5://proxy.example:1080", host: "site.example",
+			badCreds: true,
+			want:     "divbast-chromium: could not reach site.example through the proxy proxy.example: the proxy refused the user name and password",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := resolver(map[string][]string{"public.example": {publicIP}, "proxy.example": {publicIP}})
+			d := &testDialer{routes: map[string]string{}}
+			if tc.badCreds {
+				b := backend(t)
+				hp, sp := listen(t), listen(t)
+				var p fakeHTTPProxy
+				var sx fakeSOCKS5
+				go p.serve(t, hp, hostOf(t, b))
+				go sx.serve(t, sp, hostOf(t, b))
+				d.routes[publicIP+":3128"] = hp.Addr().String()
+				d.routes[publicIP+":1080"] = sp.Addr().String()
+			}
+			var u *url.URL
+			if tc.upstream != "" {
+				u, _ = url.Parse(tc.upstream)
+			}
+			f, err := New(false, u, r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var l logLines
+			f.Dial, f.Logf = d.dial, l.logf
+			f.Credentials = url.UserPassword("user", "wrong-hunter2")
+			addr := startWith(t, f)
+			var status int
+			if tc.tunnel {
+				_, _, status = connect(t, addr, tc.host+":443")
+			} else {
+				status, _ = plainGet(t, addr, fmt.Sprintf(probeURL, tc.host), "")
+			}
+			if status != http.StatusBadGateway {
+				t.Errorf("answered %d, want 502", status)
+			}
+			if got := l.all(); !slices.Equal(got, []string{tc.want}) {
+				t.Errorf("logged %q, want %q", got, tc.want)
+			}
+			checkNoSecrets(t, l.all())
+		})
+	}
+}
+
+// TestMalformedLogged is each request the filter cannot take: 400 and one
+// line saying what was wrong, never echoing the request. A connection
+// closed before it sends anything is no request, and logs nothing.
+func TestMalformedLogged(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, raw, want string }{
+		{
+			"unreadable", "hello evil/secret-path?token=s3cr3t\r\n\r\n",
+			"divbast-chromium: refused a request it could not read",
+		},
+		{
+			"newline in the target", "CONNECT evil\nhost:443 HTTP/1.1\r\n\r\n",
+			"divbast-chromium: refused a request it could not read",
+		},
+		{
+			"origin form", "GET /secret-path?token=s3cr3t HTTP/1.1\r\nHost: h\r\n\r\n",
+			"divbast-chromium: refused a request that is neither a CONNECT nor for an http:// URL",
+		},
+		{
+			"other scheme", "GET ftp://user:hunter2@h/secret-path?token=s3cr3t HTTP/1.1\r\nHost: h\r\n\r\n",
+			"divbast-chromium: refused a request that is neither a CONNECT nor for an http:// URL",
+		},
+		{
+			"bad host", "GET http://evil!host/secret-path?token=s3cr3t HTTP/1.1\r\nHost: h\r\n\r\n",
+			"divbast-chromium: refused a request whose host is neither a valid name nor an address",
+		},
+		{
+			"bad port", "CONNECT h:99999 HTTP/1.1\r\nHost: h\r\n\r\n",
+			"divbast-chromium: refused a request whose port is not from 1 to 65535",
+		},
+		{"nothing sent", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var l logLines
+			addr := start(t, false, "", resolver(nil), &testDialer{}, &l)
+			c := dialFilter(t, addr)
+			if tc.raw == "" {
+				_ = c.Close()
+			} else {
+				_, _ = io.WriteString(c, tc.raw)
+				status, _ := readAnswer(t, bufio.NewReader(c), nil)
+				if status != http.StatusBadRequest {
+					t.Errorf("answered %d, want 400", status)
+				}
+			}
+			var want []string
+			if tc.want != "" {
+				want = []string{tc.want}
+			}
+			// The line is written before the answer; for the closed
+			// connection, give the filter a moment to have logged in error
+			if tc.raw == "" {
+				time.Sleep(100 * time.Millisecond)
+			}
+			if got := l.all(); !slices.Equal(got, want) {
+				t.Errorf("logged %q, want %q", got, want)
+			}
+			checkNoSecrets(t, l.all())
+		})
+	}
 }
 
 // TestUpstreamProxyChained is the filter chaining to an upstream proxy of
@@ -795,24 +1009,10 @@ func TestLogNeverHasPathOrQuery(t *testing.T) {
 	if status != http.StatusForbidden {
 		t.Errorf("GET answered %d, want 403", status)
 	}
-	// A host the filter cannot name safely is refused with no line at all
-	c, err := (&net.Dialer{}).DialContext(t.Context(), "tcp", addr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _ = io.WriteString(c, "CONNECT evil\nhost:443 HTTP/1.1\r\n\r\n")
-	_, _ = io.ReadAll(c)
-	_ = c.Close()
 	got := l.all()
 	want := fmt.Sprintf(refusedLine, "private.example")
 	if !slices.Equal(got, []string{want, want}) {
 		t.Errorf("logged %q, want %q twice", got, want)
 	}
-	for _, line := range got {
-		for _, secret := range []string{"secret-path", "token", "s3cr3t", "hunter2", "user", "other-secret", "api_key", "k3y", "frag", "evil", "/"} {
-			if strings.Contains(line, secret) {
-				t.Errorf("log line %q carries %q", line, secret)
-			}
-		}
-	}
+	checkNoSecrets(t, got)
 }

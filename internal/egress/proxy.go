@@ -43,8 +43,9 @@ type Resolver interface {
 // takes CONNECT and absolute-form http:// requests, resolves each name
 // once, and connects only to an address it has checked: one not
 // Restricted, unless the operator allows those. With an upstream proxy it
-// checks the proxy's address under the same rule, then hands the target
-// to that proxy by name.
+// checks only the proxy's own address under the same rule, then hands
+// the target to that proxy as given, a name unresolved, for the proxy to
+// decide on. Each failure is one log line naming the host alone.
 //
 // Set the exported fields before Listen.
 type Filter struct {
@@ -96,8 +97,8 @@ func New(allowRestricted bool, upstream *url.URL, resolver Resolver) (*Filter, e
 	if port == "" {
 		port = defaultPort
 	}
-	host, p, ok := hostPort(upstream.Hostname(), port)
-	if !ok {
+	host, p, why := hostPort(upstream.Hostname(), port)
+	if why != "" {
 		return nil, errors.New("the upstream proxy must be host:port, with a port from 1 to 65535")
 	}
 	f.upstream, f.proxyHost, f.proxyPort = upstream, host, p
@@ -152,16 +153,23 @@ func (f *Filter) serve(ctx context.Context, c net.Conn) {
 	lr := &io.LimitedReader{R: c, N: maxHeaderBytes}
 	br := bufio.NewReader(lr)
 	_ = c.SetReadDeadline(time.Now().Add(headerTimeout))
+	// A connection closed or left idle before its first byte is no
+	// request, and is not logged
+	if _, err := br.Peek(1); err != nil {
+		return
+	}
 	req, err := http.ReadRequest(br)
 	if err != nil {
+		f.logf("divbast-chromium: refused a request it could not read")
 		reply(c, http.StatusBadRequest)
 		return
 	}
 	_ = c.SetReadDeadline(time.Time{})
 	lr.N = math.MaxInt64
 
-	host, port, ok := target(req)
-	if !ok {
+	host, port, why := target(req)
+	if why != "" {
+		f.logf("divbast-chromium: refused a request %s", why)
 		reply(c, http.StatusBadRequest)
 		return
 	}
@@ -205,18 +213,19 @@ func (f *Filter) serve(ctx context.Context, c net.Conn) {
 // target reads the host and port a request is for. Anything but CONNECT
 // to host:port or an absolute http:// URL is refused, and so is a host
 // that is neither an IP address without a zone nor a DNS name, so that
-// the host is always safe to log.
-func target(req *http.Request) (host string, port uint16, ok bool) {
+// the host is always safe to log. why, when not empty, says what was
+// wrong, in words that never echo the request.
+func target(req *http.Request) (host string, port uint16, why string) {
 	if req.Method == http.MethodConnect {
 		h, p, err := net.SplitHostPort(req.Host)
 		if err != nil {
-			return "", 0, false
+			return "", 0, "whose CONNECT target is not host:port"
 		}
 		return hostPort(h, p)
 	}
 	u := req.URL
 	if u.Scheme != "http" || u.Host == "" || u.Opaque != "" {
-		return "", 0, false
+		return "", 0, "that is neither a CONNECT nor for an http:// URL"
 	}
 	p := u.Port()
 	if p == "" {
@@ -226,27 +235,32 @@ func target(req *http.Request) (host string, port uint16, ok bool) {
 }
 
 // hostPort checks a host and port: the host an IP address without a zone
-// or a DNS name, the port from 1 to 65535.
-func hostPort(h, p string) (host string, port uint16, ok bool) {
+// or a DNS name, the port from 1 to 65535. why, when not empty, says
+// which is wrong.
+func hostPort(h, p string) (host string, port uint16, why string) {
+	const (
+		badPort = "whose port is not from 1 to 65535"
+		badHost = "whose host is neither a valid name nor an address"
+	)
 	n, err := strconv.ParseUint(p, 10, 16)
 	if err != nil || n == 0 {
-		return "", 0, false
+		return "", 0, badPort
 	}
 	if ip, err := netip.ParseAddr(h); err == nil {
 		if ip.Zone() != "" {
-			return "", 0, false
+			return "", 0, badHost
 		}
-		return h, uint16(n), true
+		return h, uint16(n), ""
 	}
 	if h == "" || len(h) > 253 {
-		return "", 0, false
+		return "", 0, badHost
 	}
 	for _, r := range h {
 		if (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '-' && r != '.' && r != '_' {
-			return "", 0, false
+			return "", 0, badHost
 		}
 	}
-	return h, uint16(n), true
+	return h, uint16(n), ""
 }
 
 // open connects to the target, through the upstream proxy when there is
@@ -256,12 +270,9 @@ func (f *Filter) open(ctx context.Context, host string, port uint16, plain bool)
 	if f.upstream == nil {
 		return f.dialChecked(ctx, host, port, false)
 	}
-	// Beyond the proxy, names are the proxy's to resolve; an address
-	// given as such is checked here all the same
-	if ip, err := netip.ParseAddr(host); err == nil && !f.allow && Restricted(ip) {
-		f.refused(host, false)
-		return nil, http.StatusForbidden
-	}
+	// With a chosen proxy, where its clients may go is the proxy's to
+	// decide: the target goes to it unchecked, and only the proxy's own
+	// address is checked here
 	c, status = f.dialChecked(ctx, f.proxyHost, f.proxyPort, true)
 	if status != 0 {
 		return nil, status
@@ -277,6 +288,7 @@ func (f *Filter) open(ctx context.Context, host string, port uint16, plain bool)
 		tc := tls.Client(c, cfg)
 		if err := tc.HandshakeContext(ctx); err != nil {
 			_ = c.Close()
+			f.logf("divbast-chromium: could not reach the proxy %s: its TLS handshake failed", f.proxyHost)
 			return nil, http.StatusBadGateway
 		}
 		c = tc
@@ -293,6 +305,11 @@ func (f *Filter) open(ctx context.Context, host string, port uint16, plain bool)
 	}
 	if err != nil {
 		_ = c.Close()
+		why := "the connection to the proxy failed"
+		if pe := proxyError(""); errors.As(err, &pe) {
+			why = string(pe)
+		}
+		f.logf("divbast-chromium: could not reach %s through the proxy %s: %s", host, f.proxyHost, why)
 		return nil, http.StatusBadGateway
 	}
 	_ = c.SetDeadline(time.Time{})
@@ -301,12 +318,22 @@ func (f *Filter) open(ctx context.Context, host string, port uint16, plain bool)
 
 // dialChecked resolves host once, keeps the answers that pass the check,
 // and dials those, in order, by address, so nothing resolves the name
-// again. When no answer passes, it logs the host and refuses.
+// again. When no answer passes, it logs the host and refuses; when the
+// name does not resolve or no address answers, it logs the host and
+// fails.
 func (f *Filter) dialChecked(ctx context.Context, host string, port uint16, isProxy bool) (c net.Conn, status int) {
+	what := host
+	if isProxy {
+		what = "the proxy " + host
+	}
 	var answers []netip.Addr
 	if ip, err := netip.ParseAddr(host); err == nil {
 		answers = []netip.Addr{ip}
 	} else if answers, err = f.resolver.LookupNetIP(ctx, "ip", host); err != nil {
+		answers = nil
+	}
+	if len(answers) == 0 {
+		f.logf("divbast-chromium: could not reach %s: its name does not resolve", what)
 		return nil, http.StatusBadGateway
 	}
 	allowed := make([]netip.Addr, 0, len(answers))
@@ -316,10 +343,7 @@ func (f *Filter) dialChecked(ctx context.Context, host string, port uint16, isPr
 		}
 	}
 	if len(allowed) == 0 {
-		if len(answers) == 0 {
-			return nil, http.StatusBadGateway
-		}
-		f.refused(host, isProxy)
+		f.logf("divbast-chromium: refused a connection to %s: it resolves only to addresses that are not on the public internet", what)
 		return nil, http.StatusForbidden
 	}
 	for _, ip := range allowed {
@@ -327,16 +351,15 @@ func (f *Filter) dialChecked(ctx context.Context, host string, port uint16, isPr
 			return c, 0
 		}
 	}
+	f.logf("divbast-chromium: could not reach %s: none of its addresses answered", what)
 	return nil, http.StatusBadGateway
 }
 
-func (f *Filter) refused(host string, isProxy bool) {
-	what := host
-	if isProxy {
-		what = "the proxy " + host
-	}
-	f.logf("divbast-chromium: refused a connection to %s: it resolves only to addresses that are not on the public internet", what)
-}
+// proxyError is what an upstream proxy's handshake went wrong on, in
+// words fit for the log: never a path, a query or a credential.
+type proxyError string
+
+func (e proxyError) Error() string { return string(e) }
 
 // reply answers the client with an empty response and closes.
 func reply(w io.Writer, status int) {
@@ -424,7 +447,7 @@ func httpConnect(c net.Conn, hostport string, creds *url.Userinfo) (net.Conn, er
 	}
 	_ = resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
-		return c, fmt.Errorf("the upstream proxy answered %d", resp.StatusCode)
+		return c, proxyError("the proxy answered " + strconv.Itoa(resp.StatusCode))
 	}
 	return &bufferedConn{Conn: c, r: br}, nil
 }
@@ -458,19 +481,19 @@ func socks5Connect(c net.Conn, host string, port uint16, creds *url.Userinfo) er
 		return err
 	}
 	if buf[0] != socksVersion {
-		return errors.New("the upstream proxy does not speak SOCKS5")
+		return proxyError("the proxy does not speak SOCKS5")
 	}
 	switch buf[1] {
 	case socksNoAuth:
 	case socksUserPass:
 		if creds == nil {
-			return errors.New("the upstream proxy wants a user name and password")
+			return proxyError("the proxy wants a user name and password")
 		}
 		if err := socksUserPassAuth(c, creds); err != nil {
 			return err
 		}
 	default:
-		return errors.New("the upstream proxy accepts none of the offered methods")
+		return proxyError("the proxy accepts none of the offered ways to sign in")
 	}
 
 	req := []byte{socksVersion, socksConnect, 0}
@@ -484,7 +507,7 @@ func socks5Connect(c net.Conn, host string, port uint16, creds *url.Userinfo) er
 	} else {
 		var ok bool
 		if req, ok = appendShort(append(req, socksDomain), host); !ok {
-			return errors.New("the name is too long for SOCKS5")
+			return proxyError("the name is too long for SOCKS5")
 		}
 	}
 	req = binary.BigEndian.AppendUint16(req, port)
@@ -497,7 +520,7 @@ func socks5Connect(c net.Conn, host string, port uint16, creds *url.Userinfo) er
 		return err
 	}
 	if head[0] != socksVersion || head[1] != socksSucceeded {
-		return fmt.Errorf("the upstream proxy refused the connection (SOCKS5 reply %d)", head[1])
+		return proxyError("the proxy refused the connection, SOCKS5 reply " + strconv.Itoa(int(head[1])))
 	}
 	var skip int
 	switch head[3] {
@@ -511,7 +534,7 @@ func socks5Connect(c net.Conn, host string, port uint16, creds *url.Userinfo) er
 		}
 		skip = int(buf[0])
 	default:
-		return errors.New("the upstream proxy sent an unknown address type")
+		return proxyError("the proxy sent an unknown address type")
 	}
 	_, err := io.CopyN(io.Discard, c, int64(skip+2))
 	return err
@@ -534,7 +557,7 @@ func socksUserPassAuth(c net.Conn, creds *url.Userinfo) error {
 	msg, okUser := appendShort([]byte{userPassVer}, user)
 	msg, okPass := appendShort(msg, pass)
 	if user == "" || !okUser || !okPass {
-		return errors.New("a SOCKS5 user name must be 1 to 255 bytes, and a password at most 255")
+		return proxyError("a SOCKS5 user name must be 1 to 255 bytes, and a password at most 255")
 	}
 	if _, err := c.Write(msg); err != nil {
 		return err
@@ -544,7 +567,7 @@ func socksUserPassAuth(c net.Conn, creds *url.Userinfo) error {
 		return err
 	}
 	if buf[1] != socksSucceeded {
-		return errors.New("the upstream proxy refused the user name and password")
+		return proxyError("the proxy refused the user name and password")
 	}
 	return nil
 }
