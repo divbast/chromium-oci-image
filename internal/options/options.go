@@ -121,11 +121,16 @@ func timeout(v string) (time.Duration, error) {
 	return d, nil
 }
 
+// proxy reads a proxy URL and keeps its scheme, host and port: whatever
+// follows, such as the trailing slash changedetection.io leaves on the
+// user's URL, is dropped. A user name or password is refused.
 func proxy(v string) (*url.URL, error) {
 	u, err := url.Parse(v)
+	if err == nil && u.User != nil {
+		return nil, errors.New("it must not carry a user name or password: give proxy credentials in changedetection.io's proxy settings")
+	}
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "socks5") ||
-		u.Hostname() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" ||
-		u.Fragment != "" || u.Opaque != "" || strings.Contains(v, "?") || strings.Contains(v, "#") {
+		u.Hostname() == "" || u.Opaque != "" {
 		return nil, errors.New("it must be http://host:port, https://host:port or socks5://host:port")
 	}
 	if p := u.Port(); p != "" {
@@ -133,7 +138,7 @@ func proxy(v string) (*url.URL, error) {
 			return nil, errors.New("its port must be from 1 to 65535")
 		}
 	}
-	return u, nil
+	return &url.URL{Scheme: u.Scheme, Host: u.Host}, nil
 }
 
 // TokenOK reports whether q holds exactly one token= and it equals want.

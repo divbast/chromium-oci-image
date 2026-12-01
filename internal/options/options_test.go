@@ -109,9 +109,6 @@ func TestParseBadValues(t *testing.T) {
 		{"timeout", "soon"},
 		{"timeout", ""},
 		{"--proxy-server", "ftp://h:21"},
-		{"--proxy-server", "http://h:3128/path"},
-		{"--proxy-server", "http://h:3128/"},
-		{"--proxy-server", "http://h:3128?x=1"},
 		{"--proxy-server", "http://u:p@h:3128"},
 		{"--proxy-server", "http://:3128"},
 		{"--proxy-server", "http://h:0"},
@@ -157,6 +154,41 @@ func TestParseBadValues(t *testing.T) {
 	for _, v := range []string{"1", "3600000"} {
 		if _, err := Parse(url.Values{"timeout": {v}}, settings.Settings{}); err != nil {
 			t.Errorf("timeout %q refused: %v", v, err)
+		}
+	}
+}
+
+// TestParseProxyNormalised is a proxy URL with more than scheme, host and
+// port, as changedetection.io keeps the user's: the rest is dropped.
+func TestParseProxyNormalised(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[string]string{
+		"http://h:3128":                      "http://h:3128",
+		"http://h:3128/":                     "http://h:3128",
+		"http://h:3128/path/x":               "http://h:3128",
+		"http://h:3128?x=1":                  "http://h:3128",
+		"http://h:3128/p?x=1&--no-sandbox=1": "http://h:3128",
+		"https://h/#frag":                    "https://h",
+		"socks5://[::1]:1080/":               "socks5://[::1]:1080",
+	} {
+		got, err := Parse(url.Values{"--proxy-server": {in}}, settings.Settings{})
+		if err != nil || got.Proxy == nil || got.Proxy.String() != want || got.Proxy.Path != "" || got.Proxy.RawQuery != "" || got.Proxy.Fragment != "" {
+			t.Errorf("proxy %q = %v, %v; want %s", in, got.Proxy, err, want)
+		}
+	}
+}
+
+// TestParseProxyUserinfo is a user name or password in the proxy URL:
+// refused, with a message that says where to give them instead.
+func TestParseProxyUserinfo(t *testing.T) {
+	t.Parallel()
+	for _, in := range []string{"http://user:SECRETPW@h:3128", "http://user@h:3128/"} {
+		_, err := Parse(url.Values{"--proxy-server": {in}}, settings.Settings{})
+		if err == nil || !strings.Contains(err.Error(), "--proxy-server") ||
+			!strings.Contains(err.Error(), "must not carry a user name or password") ||
+			!strings.Contains(err.Error(), "changedetection.io's proxy settings") ||
+			strings.Contains(err.Error(), "SECRETPW") || strings.Contains(err.Error(), "user:") {
+			t.Errorf("proxy %q: error = %v", in, err)
 		}
 	}
 }
