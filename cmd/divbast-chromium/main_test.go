@@ -8,8 +8,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,6 +26,7 @@ import (
 
 	"github.com/divbast/chromium-oci-image/internal/options"
 	"github.com/divbast/chromium-oci-image/internal/pool"
+	"github.com/divbast/chromium-oci-image/internal/relay"
 	"github.com/divbast/chromium-oci-image/internal/settings"
 	"github.com/divbast/chromium-oci-image/internal/status"
 	"github.com/divbast/chromium-oci-image/internal/supervise"
@@ -213,6 +216,7 @@ func TestHandshakeStatusCodes(t *testing.T) {
 		{name: "start fails", query: "token=" + token, fail: errors.New("browser: Chromium ended before it opened its DevTools port"), want: http.StatusBadGateway, body: "The browser could not be started.\n", logged: "its browser could not be started: browser: Chromium ended before it opened its DevTools port"},
 		{name: "private URL proxy", query: "token=" + token + "&--proxy-server=http://10.0.0.1:3128", busy: true, want: http.StatusBadRequest, body: "The proxy server in the connection URL is not on the public internet.\n", logged: "its proxy server is not on the public internet", starts: 1},
 		{name: "loopback URL proxy", query: "token=" + token + "&--proxy-server=socks5://[::1]:1080", want: http.StatusBadRequest, body: "The proxy server in the connection URL is not on the public internet.\n", logged: "its proxy server is not on the public internet"},
+		{name: "URL proxy under .invalid", query: "token=" + token + "&--proxy-server=http://proxy.invalid:3128", allow: true, want: http.StatusBadRequest, body: "The proxy server in the connection URL is not on the public internet.\n", logged: "its proxy server is not on the public internet"},
 		{name: "private URL proxy allowed", query: "token=" + token + "&--proxy-server=http://10.0.0.1:3128", allow: true, want: http.StatusSwitchingProtocols, starts: 1},
 		{name: "public URL proxy", query: "token=" + token + "&--proxy-server=http://93.184.215.14:3128", want: http.StatusSwitchingProtocols, starts: 1},
 		{name: "relayed", query: "token=" + token + "&--lang=de-DE&timeout=603000", want: http.StatusSwitchingProtocols, starts: 1},
@@ -572,5 +576,85 @@ func TestTimeoutClosesConnection(t *testing.T) {
 	}
 	if got := log.String(); got != want {
 		t.Errorf("logged %q, want %q", got, want)
+	}
+}
+
+// TestContextProxyUnderInvalid: a browser context's proxy under .invalid
+// is refused as one off the public internet, whatever is allowed, so the
+// client is told, rather than every page through it failing quietly.
+func TestContextProxyUnderInvalid(t *testing.T) {
+	t.Parallel()
+	s := testSettings()
+	s.AllowRestricted = true
+	h := newHandler(s, status.New(version), pool.NewPool(s), (&browsers{}).start, &lockedBuffer{})
+	u, err := url.Parse("socks5://proxy.invalid:1080")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.listenFilter(t.Context(), u, nil); !errors.Is(err, relay.ErrProxyNotPublic) {
+		t.Errorf("listenFilter = %v, want relay.ErrProxyNotPublic", err)
+	}
+}
+
+// TestNoConnectionOnceStopping: once a stop has begun waiting for the
+// connections, a new one is refused before it is counted, so the wait
+// never races a connection that starts after it.
+func TestNoConnectionOnceStopping(t *testing.T) {
+	t.Parallel()
+	b := &browsers{devTools: echoDevTools(t)}
+	s := testSettings()
+	h := newHandler(s, status.New(version), pool.NewPool(s), b.start, &lockedBuffer{})
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	if !h.wait(t.Context()) {
+		t.Fatal("wait with no connection did not return at once")
+	}
+	_, code, body, retry := dial(t, srv.URL, "token="+token)
+	if code != http.StatusServiceUnavailable || body != "Every browser slot is taken. Try again later.\n" || retry != "10" {
+		t.Errorf("answered %d %q, Retry-After %q, want 503, the busy text and 10", code, body, retry)
+	}
+	if got := b.started.Load(); got != 0 {
+		t.Errorf("%d browsers started, want none", got)
+	}
+}
+
+// TestTimeoutEndedOnlyWhenItClosed: the timeout ended the session only
+// when it fired and its close was the first: not when it was stopped
+// before firing, nor when the connection was closed already, by a crash
+// or by the client, as the close's net.ErrClosed says.
+func TestTimeoutEndedOnlyWhenItClosed(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name  string
+		after time.Duration
+		err   error
+		fires bool
+		want  bool
+	}{
+		{"fired and closed", time.Millisecond, nil, true, true},
+		{"fired and the close failed otherwise", time.Millisecond, errors.New("peer gone"), true, true},
+		{"fired after another close", time.Millisecond, fmt.Errorf("failed to close WebSocket: %w", net.ErrClosed), true, false},
+		{"stopped first", time.Hour, nil, false, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			var closes atomic.Int32
+			st := startTimeout(c.after, func() error {
+				closes.Add(1)
+				return c.err
+			})
+			if c.fires {
+				deadline := time.Now().Add(waitFor)
+				for closes.Load() == 0 && time.Now().Before(deadline) {
+					time.Sleep(time.Millisecond)
+				}
+			}
+			if got := st.ended(); got != c.want {
+				t.Errorf("ended() = %v, want %v", got, c.want)
+			}
+			if got, want := closes.Load(), map[bool]int32{true: 1, false: 0}[c.fires]; got != want {
+				t.Errorf("closed %d times, want %d", got, want)
+			}
+		})
 	}
 }

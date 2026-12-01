@@ -16,12 +16,19 @@ var ErrProxyRestricted = errors.New("the proxy server is not on the public inter
 // CheckProxy checks the upstream proxy before any connection goes to it,
 // under the rule each connection to it is held to: it returns
 // ErrProxyRestricted when the proxy is only at Restricted addresses and
-// the filter does not allow those. It returns nil with no upstream proxy,
+// the filter does not allow those, and, whatever is allowed, when its
+// name is under .invalid, which never resolves and which the filter
+// never asks for. It returns nil with no upstream proxy,
 // and when the proxy's name does not resolve: the filter then fails, and
 // logs, each connection to it. It resolves the name once, here: each
 // connection resolves it again, and is checked again.
 func (f *Filter) CheckProxy(ctx context.Context) error {
-	if f.upstream == nil || f.allow {
+	switch {
+	case f.upstream == nil:
+		return nil
+	case invalidName(f.proxyHost):
+		return ErrProxyRestricted
+	case f.allow:
 		return nil
 	}
 	answers := []netip.Addr{}

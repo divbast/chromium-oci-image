@@ -9,18 +9,24 @@
 //
 // Usage:
 //
-//	probe idle-session <token> <seconds>
+//	probe idle-session <token> <seconds> [proxy]
 //
 // idle-session connects to the launcher on 127.0.0.1:3000 with the token,
 // opens one blank page, and holds the connection for that many seconds
-// doing nothing more, then closes it. It records each step.
+// doing nothing more, then closes it. It records each step. With the word
+// proxy last, it first listens on loopback as the connection's proxy,
+// named in the URL as --proxy-server, which closes each connection it
+// takes, and records how many reached it: none should.
 package main
 
 import (
 	"context"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -30,19 +36,31 @@ import (
 
 func main() {
 	os.Exit(probekit.Main(context.Background(), map[string]probekit.Command{
-		"idle-session": {Args: []string{"token", "seconds"}, Run: idleSession},
+		"idle-session": {Args: []string{"token", "seconds"}, Variadic: true, Run: idleSession},
 	}, os.Args[1:], os.Stdout, os.Stderr))
 }
 
 // idleSession is the idle-session subcommand.
 func idleSession(ctx context.Context, out *probekit.Output, args []string) error {
 	secs, err := strconv.Atoi(args[1])
-	if err != nil || secs < 1 {
-		return fmt.Errorf("seconds must be a whole number above 0, not %q", args[1])
+	if err != nil || secs < 1 || len(args) > 3 || (len(args) == 3 && args[2] != "proxy") {
+		return fmt.Errorf("want <token> <seconds> [proxy], seconds a whole number above 0, not %q", args)
+	}
+	target := "ws://127.0.0.1:3000/?token=" + url.QueryEscape(args[0])
+	if len(args) == 3 {
+		reached, stop, perr := countingProxy(ctx)
+		if perr != nil {
+			return perr
+		}
+		defer func() {
+			n := stop()
+			out.Record(n == 0, "no connection reaches the connection's proxy", "0", strconv.Itoa(n))
+		}()
+		target += "&--proxy-server=" + url.QueryEscape("http://"+reached)
 	}
 	dctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	c, resp, err := websocket.Dial(dctx, "ws://127.0.0.1:3000/?token="+args[0], nil)
+	c, resp, err := websocket.Dial(dctx, target, nil)
 	if resp != nil && resp.Body != nil {
 		_ = resp.Body.Close()
 	}
@@ -76,4 +94,33 @@ func idleSession(ctx context.Context, out *probekit.Output, args []string) error
 	}
 	out.Record(ictx.Err() != nil, "the connection stays open while idle", "open until the time is up", fmt.Sprint(ictx.Err()))
 	return c.Close(websocket.StatusNormalClosure, "")
+}
+
+// countingProxy listens on loopback and closes every connection it
+// takes. It returns its address, and stop, which closes it and returns
+// how many connections it took.
+func countingProxy(ctx context.Context) (addr string, stop func() int, err error) {
+	var lc net.ListenConfig
+	l, err := lc.Listen(ctx, "tcp", "127.0.0.1:0")
+	if err != nil {
+		return "", nil, err
+	}
+	var n atomic.Int64
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			n.Add(1)
+			_ = c.Close()
+		}
+	}()
+	return l.Addr().String(), func() int {
+		_ = l.Close()
+		<-done
+		return int(n.Load())
+	}, nil
 }

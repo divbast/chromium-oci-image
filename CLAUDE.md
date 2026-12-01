@@ -89,9 +89,12 @@ this project's one record of LLM involvement.
   background traffic, it opens on `about:blank`, and the two checks no
   switch turns off, Google sign-in's account list and the components'
   update check, go to names under `.invalid`, which the egress filter
-  refuses without a lookup or a log line. `TestIdleSessionStaysQuiet`
-  holds a session open, idle, on a network with no route out, and fails
-  on any connection the filter could not make
+  refuses without a lookup or a log line, and never hands to a client's
+  proxy; a proxy named under `.invalid` is refused as one off the public
+  internet. `TestIdleSessionStaysQuiet` holds a session open, idle, on a
+  network with no route out, and fails on any connection the filter
+  could not make; `TestIdleSessionStaysQuietThroughProxy` does the same
+  with a proxy in the URL, and fails on any connection that reaches it
 - **Nothing may add a shell or a package manager to the final image.** The
   runtime is DHI's static image with glibc, and Chromium's packages bring
   no shell; the patching of what they do bring moves to the images'

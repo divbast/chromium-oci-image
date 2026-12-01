@@ -309,6 +309,11 @@ func hostPort(h, p string) (host string, port uint16, why string) {
 // one. It returns the connection, or the status to answer the client
 // with.
 func (f *Filter) open(ctx context.Context, host string, port uint16, plain bool) (c net.Conn, status int) {
+	if invalidName(host) {
+		// Nothing to look up, ask a proxy for, or tell: the browser's
+		// own sign-in and component checks are sent here, and retry
+		return nil, http.StatusBadGateway
+	}
 	if f.upstream == nil || f.bypassed(host, port, !plain) {
 		return f.dialChecked(ctx, host, port, false)
 	}
@@ -364,11 +369,6 @@ func (f *Filter) open(ctx context.Context, host string, port uint16, plain bool)
 // name does not resolve or no address answers, it logs the host and
 // fails.
 func (f *Filter) dialChecked(ctx context.Context, host string, port uint16, isProxy bool) (c net.Conn, status int) {
-	if invalidName(host) {
-		// Nothing to look up, and nothing to tell: the browser's own
-		// sign-in and component checks are sent here, and retry
-		return nil, http.StatusBadGateway
-	}
 	what := host
 	if isProxy {
 		what = "the proxy " + host
