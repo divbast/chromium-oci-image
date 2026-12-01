@@ -65,8 +65,9 @@ func TestDropExcess(t *testing.T) {
 // a page while a second one's renderers, then its browser, are killed.
 // The second's page reports the crash and its connection ends; its slot
 // is free again, since a third connection is taken beside the first; the
-// first is still served; and once all are closed nothing is left: no
-// process, no zombie, no profile.
+// first is still served; once all are closed nothing is left: no
+// process, no zombie, no profile; and the launcher logs one line saying
+// the crashed browser ended on its own, and none for the others.
 func TestCrashedBrowserLeavesNothing(t *testing.T) {
 	t.Parallel()
 	l := launch(t, launchSpec{fixture: true, env: map[string]string{"MAX_CONCURRENT_CHROME_PROCESSES": "2"}})
@@ -80,6 +81,9 @@ func TestCrashedBrowserLeavesNothing(t *testing.T) {
 	harness.RunAppRecords(t, l.p, "mkfile", "other")
 	wg.Wait()
 	harness.RunAppRecords(t, l.p, "leftovers", "30")
+	lines := l.logLines(t, "the browser for a connection from ")
+	harness.NewChecks(t).True("one plain log line says the crashed browser ended on its own",
+		len(lines) == 1 && anyHolds(lines, "the browser for a connection from 127.0.0.1 ended on its own"), fmt.Sprintf("%q", lines))
 }
 
 // TestFiftyConnectionsLeaveNothing runs 50 connections, 5 at a time,

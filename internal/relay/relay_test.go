@@ -801,8 +801,8 @@ func TestBrowserGoneClosesClient(t *testing.T) {
 	}
 	select {
 	case err := <-s.done:
-		if err != nil {
-			t.Fatalf("serve = %v", err)
+		if !errors.Is(err, ErrBrowserEnded) {
+			t.Fatalf("serve = %v, want ErrBrowserEnded", err)
 		}
 	case <-time.After(waitFor):
 		t.Fatal("serve did not return")

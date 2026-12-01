@@ -25,6 +25,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -71,6 +72,10 @@ var refusedMethods = map[string]refusal{
 // refuses a proxy server for not being on the public internet, so that
 // the client is told so.
 var ErrProxyNotPublic = errors.New("the proxy server is not on the public internet")
+
+// ErrBrowserEnded is what Serve returns when the browser's side ended on
+// its own, as when Chromium crashed, while the client was still there.
+var ErrBrowserEnded = errors.New("relay: the browser ended on its own")
 
 // readLimit is the largest message either side may send: Playwright's own
 // limit, 256 MiB.
@@ -158,24 +163,39 @@ func (r *relay) serve(ctx context.Context, client *websocket.Conn) error {
 	up.SetReadLimit(r.limit)
 
 	down := make(chan struct{})
+	// clientDone is set once the client's side has ended; browserEnded,
+	// by the reader of the browser's side, when that side ended first
+	var clientDone, browserEnded atomic.Bool
 	go func() {
 		defer close(down)
-		r.toClient(ctx, up, client)
+		r.toClient(ctx, up, client, func() {
+			// Decided before the client is closed, which ends the
+			// client's side too
+			if !clientDone.Load() && ctx.Err() == nil {
+				browserEnded.Store(true)
+			}
+		})
 	}()
 	r.toBrowser(ctx, client, up)
+	clientDone.Store(true)
 	// The client has gone, or was closed: the browser's side goes too
 	_ = up.Close(websocket.StatusNormalClosure, "")
 	cancel()
 	<-down
+	if browserEnded.Load() {
+		return ErrBrowserEnded
+	}
 	return nil
 }
 
 // toClient streams the browser's messages to the client, each untouched,
-// until either side ends. When the browser ends, it closes the client.
-func (r *relay) toClient(ctx context.Context, up, client *websocket.Conn) {
+// until either side ends. When the browser's side ends, it calls
+// browserGone, then closes the client.
+func (r *relay) toClient(ctx context.Context, up, client *websocket.Conn, browserGone func()) {
 	for {
 		typ, rd, err := up.Reader(ctx)
 		if err != nil {
+			browserGone()
 			_ = client.Close(websocket.StatusGoingAway, "the browser ended")
 			return
 		}
@@ -185,6 +205,7 @@ func (r *relay) toClient(ctx context.Context, up, client *websocket.Conn) {
 		}
 		if _, err := io.Copy(w, rd); err != nil {
 			// Half a message cannot be finished: the connection ends
+			browserGone()
 			_ = client.Close(websocket.StatusGoingAway, "the browser ended")
 			return
 		}

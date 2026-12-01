@@ -580,7 +580,13 @@ before, and so do screenshots and printing to PDF.
 
 The launcher writes one line for each connection refused or closed, and
 for each request the filter refuses, naming the host and never the path,
-query or token. **Chromium's own messages go to the log as Chromium
+query or token. When a connection's browser stops while the connection
+is still open, as when Chromium crashes, it writes:
+
+    divbast-chromium: the browser for a connection from <address> ended on its own
+
+The client is told too: its connection ends with the reason "the
+browser ended". **Chromium's own messages go to the log as Chromium
 writes them, and some can hold the address of a page it loaded.** Treat
 the log as holding the addresses your clients visit.
 

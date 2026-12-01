@@ -218,6 +218,9 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case timeout != nil && timeout.ended():
 		h.log.Printf("divbast-chromium: closed a connection from %s: its timeout of %d ms passed", from, o.Timeout.Milliseconds())
+	case errors.Is(err, relay.ErrBrowserEnded):
+		// Chromium crashed, or was killed: its own lines above say more
+		h.log.Printf("divbast-chromium: the browser for a connection from %s ended on its own", from)
 	case err != nil:
 		h.log.Printf("divbast-chromium: closed a connection from %s: %v", from, err)
 	}
