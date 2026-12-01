@@ -1,0 +1,550 @@
+// SPDX-License-Identifier: BSD-2-Clause
+// SPDX-FileCopyrightText: 2026 Aryan Ameri <github@aryan.ameri.coffee>
+
+package egress
+
+import (
+	"bufio"
+	"context"
+	"crypto/tls"
+	"encoding/base64"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"math"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const (
+	// headerTimeout is how long a client has to send its request's head.
+	headerTimeout = 30 * time.Second
+	// openTimeout is how long resolving, dialing and any upstream
+	// proxy's handshake may take, together.
+	openTimeout = 30 * time.Second
+	// maxHeaderBytes is the most a request's head may take, as
+	// net/http's default.
+	maxHeaderBytes = 1 << 20
+)
+
+// Resolver looks a name up. net.DefaultResolver is one.
+type Resolver interface {
+	LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error)
+}
+
+// Filter is a forward proxy for one Chromium or one browser context. It
+// takes CONNECT and absolute-form http:// requests, resolves each name
+// once, and connects only to an address it has checked: one not
+// Restricted, unless the operator allows those. With an upstream proxy it
+// checks the proxy's address under the same rule, then hands the target
+// to that proxy by name.
+//
+// Set the exported fields before Listen.
+type Filter struct {
+	// Credentials are the upstream proxy's user name and password, or nil.
+	Credentials *url.Userinfo
+	// Dial opens a TCP connection to an ip:port the filter has checked.
+	// nil means a net.Dialer.
+	Dial func(ctx context.Context, network, address string) (net.Conn, error)
+	// TLSConfig is for an https upstream proxy. nil means the system's
+	// roots.
+	TLSConfig *tls.Config
+	// Logf writes one log line. nil means log.Printf.
+	Logf func(format string, args ...any)
+
+	allow     bool
+	upstream  *url.URL // nil: direct
+	proxyHost string
+	proxyPort uint16
+	resolver  Resolver
+}
+
+// New makes a filter. allowRestricted lets it reach Restricted addresses.
+// upstream is the proxy to chain to, http://, https:// or socks5://
+// host[:port], or nil to connect directly; it carries no credentials,
+// which go in Credentials. A nil resolver means net.DefaultResolver.
+func New(allowRestricted bool, upstream *url.URL, resolver Resolver) (*Filter, error) {
+	if resolver == nil {
+		resolver = net.DefaultResolver
+	}
+	f := &Filter{allow: allowRestricted, resolver: resolver}
+	if upstream == nil {
+		return f, nil
+	}
+	var defaultPort string
+	switch upstream.Scheme {
+	case "http":
+		defaultPort = "80"
+	case "https":
+		defaultPort = "443"
+	case "socks5":
+		defaultPort = "1080"
+	default:
+		return nil, errors.New("the upstream proxy must be http://, https:// or socks5://")
+	}
+	if upstream.User != nil {
+		return nil, errors.New("the upstream proxy's URL must not carry a user name or password")
+	}
+	port := upstream.Port()
+	if port == "" {
+		port = defaultPort
+	}
+	host, p, ok := hostPort(upstream.Hostname(), port)
+	if !ok {
+		return nil, errors.New("the upstream proxy must be host:port, with a port from 1 to 65535")
+	}
+	f.upstream, f.proxyHost, f.proxyPort = upstream, host, p
+	return f, nil
+}
+
+// Listen starts the filter on a free port on 127.0.0.1 and returns its
+// address. The filter, and every connection through it, stops when ctx
+// ends.
+func (f *Filter) Listen(ctx context.Context) (string, error) {
+	var lc net.ListenConfig
+	l, err := lc.Listen(ctx, "tcp", "127.0.0.1:0")
+	if err != nil {
+		return "", fmt.Errorf("egress filter: %w", err)
+	}
+	context.AfterFunc(ctx, func() { _ = l.Close() })
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go f.serve(ctx, c)
+		}
+	}()
+	return l.Addr().String(), nil
+}
+
+func (f *Filter) logf(format string, args ...any) {
+	if f.Logf != nil {
+		f.Logf(format, args...)
+		return
+	}
+	log.Printf(format, args...)
+}
+
+func (f *Filter) dial(ctx context.Context, address string) (net.Conn, error) {
+	if f.Dial != nil {
+		return f.Dial(ctx, "tcp", address)
+	}
+	d := net.Dialer{Timeout: openTimeout}
+	return d.DialContext(ctx, "tcp", address)
+}
+
+// serve answers one client connection: one request, then the tunnel or
+// the one response.
+func (f *Filter) serve(ctx context.Context, c net.Conn) {
+	defer func() { _ = c.Close() }()
+	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
+	defer stop()
+
+	lr := &io.LimitedReader{R: c, N: maxHeaderBytes}
+	br := bufio.NewReader(lr)
+	_ = c.SetReadDeadline(time.Now().Add(headerTimeout))
+	req, err := http.ReadRequest(br)
+	if err != nil {
+		reply(c, http.StatusBadRequest)
+		return
+	}
+	_ = c.SetReadDeadline(time.Time{})
+	lr.N = math.MaxInt64
+
+	host, port, ok := target(req)
+	if !ok {
+		reply(c, http.StatusBadRequest)
+		return
+	}
+	plain := req.Method != http.MethodConnect
+	octx, cancel := context.WithTimeout(ctx, openTimeout)
+	up, status := f.open(octx, host, port, plain)
+	cancel()
+	if status != 0 {
+		reply(c, status)
+		return
+	}
+	defer func() { _ = up.Close() }()
+	stopUp := context.AfterFunc(ctx, func() { _ = up.Close() })
+	defer stopUp()
+
+	if !plain {
+		if _, err = io.WriteString(c, "HTTP/1.1 200 Connection established\r\n\r\n"); err != nil {
+			return
+		}
+		pipe(c, br, up)
+		return
+	}
+	// One request per connection: a second one, to whatever host, comes
+	// on a new connection and is checked afresh
+	removeHopHeaders(req.Header)
+	req.Close = true
+	if f.upstream != nil && f.upstream.Scheme != "socks5" {
+		if f.Credentials != nil {
+			req.Header.Set("Proxy-Authorization", basicAuth(f.Credentials))
+		}
+		err = req.WriteProxy(up)
+	} else {
+		err = req.Write(up)
+	}
+	if err != nil {
+		return
+	}
+	_, _ = io.Copy(c, up)
+}
+
+// target reads the host and port a request is for. Anything but CONNECT
+// to host:port or an absolute http:// URL is refused, and so is a host
+// that is neither an IP address without a zone nor a DNS name, so that
+// the host is always safe to log.
+func target(req *http.Request) (host string, port uint16, ok bool) {
+	if req.Method == http.MethodConnect {
+		h, p, err := net.SplitHostPort(req.Host)
+		if err != nil {
+			return "", 0, false
+		}
+		return hostPort(h, p)
+	}
+	u := req.URL
+	if u.Scheme != "http" || u.Host == "" || u.Opaque != "" {
+		return "", 0, false
+	}
+	p := u.Port()
+	if p == "" {
+		p = "80"
+	}
+	return hostPort(u.Hostname(), p)
+}
+
+// hostPort checks a host and port: the host an IP address without a zone
+// or a DNS name, the port from 1 to 65535.
+func hostPort(h, p string) (host string, port uint16, ok bool) {
+	n, err := strconv.ParseUint(p, 10, 16)
+	if err != nil || n == 0 {
+		return "", 0, false
+	}
+	if ip, err := netip.ParseAddr(h); err == nil {
+		if ip.Zone() != "" {
+			return "", 0, false
+		}
+		return h, uint16(n), true
+	}
+	if h == "" || len(h) > 253 {
+		return "", 0, false
+	}
+	for _, r := range h {
+		if (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '-' && r != '.' && r != '_' {
+			return "", 0, false
+		}
+	}
+	return h, uint16(n), true
+}
+
+// open connects to the target, through the upstream proxy when there is
+// one. It returns the connection, or the status to answer the client
+// with.
+func (f *Filter) open(ctx context.Context, host string, port uint16, plain bool) (c net.Conn, status int) {
+	if f.upstream == nil {
+		return f.dialChecked(ctx, host, port, false)
+	}
+	// Beyond the proxy, names are the proxy's to resolve; an address
+	// given as such is checked here all the same
+	if ip, err := netip.ParseAddr(host); err == nil && !f.allow && Restricted(ip) {
+		f.refused(host, false)
+		return nil, http.StatusForbidden
+	}
+	c, status = f.dialChecked(ctx, f.proxyHost, f.proxyPort, true)
+	if status != 0 {
+		return nil, status
+	}
+	if f.upstream.Scheme == "https" {
+		cfg := &tls.Config{MinVersion: tls.VersionTLS12}
+		if f.TLSConfig != nil {
+			cfg = f.TLSConfig.Clone()
+		}
+		if cfg.ServerName == "" {
+			cfg.ServerName = f.proxyHost
+		}
+		tc := tls.Client(c, cfg)
+		if err := tc.HandshakeContext(ctx); err != nil {
+			_ = c.Close()
+			return nil, http.StatusBadGateway
+		}
+		c = tc
+	}
+	if dl, ok := ctx.Deadline(); ok {
+		_ = c.SetDeadline(dl)
+	}
+	var err error
+	switch {
+	case f.upstream.Scheme == "socks5":
+		err = socks5Connect(c, host, port, f.Credentials)
+	case !plain:
+		c, err = httpConnect(c, net.JoinHostPort(host, strconv.Itoa(int(port))), f.Credentials)
+	}
+	if err != nil {
+		_ = c.Close()
+		return nil, http.StatusBadGateway
+	}
+	_ = c.SetDeadline(time.Time{})
+	return c, 0
+}
+
+// dialChecked resolves host once, keeps the answers that pass the check,
+// and dials those, in order, by address, so nothing resolves the name
+// again. When no answer passes, it logs the host and refuses.
+func (f *Filter) dialChecked(ctx context.Context, host string, port uint16, isProxy bool) (c net.Conn, status int) {
+	var answers []netip.Addr
+	if ip, err := netip.ParseAddr(host); err == nil {
+		answers = []netip.Addr{ip}
+	} else if answers, err = f.resolver.LookupNetIP(ctx, "ip", host); err != nil {
+		return nil, http.StatusBadGateway
+	}
+	allowed := make([]netip.Addr, 0, len(answers))
+	for _, ip := range answers {
+		if f.allow || !Restricted(ip) {
+			allowed = append(allowed, ip)
+		}
+	}
+	if len(allowed) == 0 {
+		if len(answers) == 0 {
+			return nil, http.StatusBadGateway
+		}
+		f.refused(host, isProxy)
+		return nil, http.StatusForbidden
+	}
+	for _, ip := range allowed {
+		if c, err := f.dial(ctx, netip.AddrPortFrom(ip, port).String()); err == nil {
+			return c, 0
+		}
+	}
+	return nil, http.StatusBadGateway
+}
+
+func (f *Filter) refused(host string, isProxy bool) {
+	what := host
+	if isProxy {
+		what = "the proxy " + host
+	}
+	f.logf("divbast-chromium: refused a connection to %s: it resolves only to addresses that are not on the public internet", what)
+}
+
+// reply answers the client with an empty response and closes.
+func reply(w io.Writer, status int) {
+	_, _ = fmt.Fprintf(w, "HTTP/1.1 %d %s\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", status, http.StatusText(status))
+}
+
+// removeHopHeaders deletes the headers that are for this hop alone.
+func removeHopHeaders(h http.Header) {
+	for _, v := range h.Values("Connection") {
+		for name := range strings.SplitSeq(v, ",") {
+			if name = strings.TrimSpace(name); name != "" {
+				h.Del(name)
+			}
+		}
+	}
+	for _, name := range []string{
+		"Connection", "Proxy-Connection", "Keep-Alive", "Proxy-Authenticate",
+		"Proxy-Authorization", "Te", "Trailer", "Transfer-Encoding", "Upgrade",
+	} {
+		h.Del(name)
+	}
+}
+
+func basicAuth(u *url.Userinfo) string {
+	pass, _ := u.Password()
+	return "Basic " + base64.StdEncoding.EncodeToString([]byte(u.Username()+":"+pass))
+}
+
+// pipe copies both ways until both directions end, passing each end on as
+// a half close where the connection has one.
+func pipe(client net.Conn, fromClient io.Reader, up net.Conn) {
+	done := make(chan struct{}, 2)
+	go func() {
+		_, _ = io.Copy(up, fromClient)
+		closeWrite(up)
+		done <- struct{}{}
+	}()
+	go func() {
+		_, _ = io.Copy(client, up)
+		closeWrite(client)
+		done <- struct{}{}
+	}()
+	<-done
+	<-done
+}
+
+func closeWrite(c net.Conn) {
+	if cw, ok := c.(interface{ CloseWrite() error }); ok {
+		_ = cw.CloseWrite()
+		return
+	}
+	_ = c.Close()
+}
+
+// bufferedConn is a connection whose first bytes were read into r.
+type bufferedConn struct {
+	net.Conn
+	r *bufio.Reader
+}
+
+func (b *bufferedConn) Read(p []byte) (int, error) { return b.r.Read(p) }
+
+func (b *bufferedConn) CloseWrite() error {
+	if cw, ok := b.Conn.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	return b.Close()
+}
+
+// httpConnect asks an HTTP proxy to CONNECT to hostport.
+func httpConnect(c net.Conn, hostport string, creds *url.Userinfo) (net.Conn, error) {
+	var b strings.Builder
+	fmt.Fprintf(&b, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n", hostport, hostport)
+	if creds != nil {
+		fmt.Fprintf(&b, "Proxy-Authorization: %s\r\n", basicAuth(creds))
+	}
+	b.WriteString("\r\n")
+	if _, err := io.WriteString(c, b.String()); err != nil {
+		return c, err
+	}
+	br := bufio.NewReader(c)
+	resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodConnect})
+	if err != nil {
+		return c, err
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		return c, fmt.Errorf("the upstream proxy answered %d", resp.StatusCode)
+	}
+	return &bufferedConn{Conn: c, r: br}, nil
+}
+
+// SOCKS5, RFC 1928, with RFC 1929's user name and password.
+const (
+	socksVersion   = 5
+	socksNoAuth    = 0
+	socksUserPass  = 2
+	socksNoMethod  = 0xff
+	socksConnect   = 1
+	socksIPv4      = 1
+	socksDomain    = 3
+	socksIPv6      = 4
+	userPassVer    = 1
+	socksSucceeded = 0
+)
+
+// socks5Connect asks a SOCKS5 proxy to connect to host:port, giving a
+// name as a name, for the proxy to resolve.
+func socks5Connect(c net.Conn, host string, port uint16, creds *url.Userinfo) error {
+	greeting := []byte{socksVersion, 1, socksNoAuth}
+	if creds != nil {
+		greeting = []byte{socksVersion, 2, socksNoAuth, socksUserPass}
+	}
+	if _, err := c.Write(greeting); err != nil {
+		return err
+	}
+	var buf [2]byte
+	if _, err := io.ReadFull(c, buf[:]); err != nil {
+		return err
+	}
+	if buf[0] != socksVersion {
+		return errors.New("the upstream proxy does not speak SOCKS5")
+	}
+	switch buf[1] {
+	case socksNoAuth:
+	case socksUserPass:
+		if creds == nil {
+			return errors.New("the upstream proxy wants a user name and password")
+		}
+		if err := socksUserPassAuth(c, creds); err != nil {
+			return err
+		}
+	default:
+		return errors.New("the upstream proxy accepts none of the offered methods")
+	}
+
+	req := []byte{socksVersion, socksConnect, 0}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		if ip.Is4() {
+			req = append(req, socksIPv4)
+		} else {
+			req = append(req, socksIPv6)
+		}
+		req = append(req, ip.AsSlice()...)
+	} else {
+		var ok bool
+		if req, ok = appendShort(append(req, socksDomain), host); !ok {
+			return errors.New("the name is too long for SOCKS5")
+		}
+	}
+	req = binary.BigEndian.AppendUint16(req, port)
+	if _, err := c.Write(req); err != nil {
+		return err
+	}
+
+	var head [4]byte
+	if _, err := io.ReadFull(c, head[:]); err != nil {
+		return err
+	}
+	if head[0] != socksVersion || head[1] != socksSucceeded {
+		return fmt.Errorf("the upstream proxy refused the connection (SOCKS5 reply %d)", head[1])
+	}
+	var skip int
+	switch head[3] {
+	case socksIPv4:
+		skip = 4
+	case socksIPv6:
+		skip = 16
+	case socksDomain:
+		if _, err := io.ReadFull(c, buf[:1]); err != nil {
+			return err
+		}
+		skip = int(buf[0])
+	default:
+		return errors.New("the upstream proxy sent an unknown address type")
+	}
+	_, err := io.CopyN(io.Discard, c, int64(skip+2))
+	return err
+}
+
+// appendShort appends s after its length in one byte, as SOCKS5 writes a
+// name, a user name and a password. It reports false, and appends
+// nothing, when s is longer than 255 bytes.
+func appendShort(b []byte, s string) ([]byte, bool) {
+	n := len(s)
+	if n > math.MaxUint8 {
+		return b, false
+	}
+	return append(append(b, uint8(n)), s...), true
+}
+
+func socksUserPassAuth(c net.Conn, creds *url.Userinfo) error {
+	user := creds.Username()
+	pass, _ := creds.Password()
+	msg, okUser := appendShort([]byte{userPassVer}, user)
+	msg, okPass := appendShort(msg, pass)
+	if user == "" || !okUser || !okPass {
+		return errors.New("a SOCKS5 user name must be 1 to 255 bytes, and a password at most 255")
+	}
+	if _, err := c.Write(msg); err != nil {
+		return err
+	}
+	var buf [2]byte
+	if _, err := io.ReadFull(c, buf[:]); err != nil {
+		return err
+	}
+	if buf[1] != socksSucceeded {
+		return errors.New("the upstream proxy refused the user name and password")
+	}
+	return nil
+}
