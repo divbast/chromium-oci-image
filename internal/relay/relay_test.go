@@ -1,0 +1,673 @@
+// SPDX-License-Identifier: BSD-2-Clause
+// SPDX-FileCopyrightText: 2026 Aryan Ameri <github@aryan.ameri.coffee>
+
+package relay
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"github.com/divbast/chromium-oci-image/internal/browser"
+)
+
+// waitFor bounds every wait in these tests, so a test that goes wrong
+// fails instead of hanging. Nothing waits for it to pass.
+const waitFor = 10 * time.Second
+
+// filterAddr is the address the fake filter factory hands back.
+const filterAddr = "127.0.0.1:4000"
+
+// frame is one websocket message.
+type frame struct {
+	typ  websocket.MessageType
+	data []byte
+}
+
+// fakeBrowser is a DevTools websocket server: it records what it is sent,
+// and sends what the test gives it.
+type fakeBrowser struct {
+	srv  *httptest.Server
+	got  chan frame
+	send chan frame
+	// gone, closed by the test, makes the browser drop the connection
+	gone chan struct{}
+}
+
+func newFakeBrowser(t *testing.T) *fakeBrowser {
+	t.Helper()
+	b := &fakeBrowser{got: make(chan frame, 64), send: make(chan frame, 64), gone: make(chan struct{})}
+	b.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer func() { _ = c.CloseNow() }()
+		c.SetReadLimit(-1)
+		ctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+		go func() {
+			for {
+				typ, data, err := c.Read(ctx)
+				if err != nil {
+					cancel()
+					return
+				}
+				b.got <- frame{typ, data}
+			}
+		}()
+		for {
+			select {
+			case f := <-b.send:
+				if err := c.Write(ctx, f.typ, f.data); err != nil {
+					return
+				}
+			case <-b.gone:
+				return
+			case <-ctx.Done():
+				return
+			}
+		}
+	}))
+	t.Cleanup(b.srv.Close)
+	return b
+}
+
+func (b *fakeBrowser) url() string {
+	return "ws" + strings.TrimPrefix(b.srv.URL, "http") + "/devtools/browser/x"
+}
+
+// dial opens a client's websocket to the relay at u.
+func dial(t *testing.T, u string, opts *websocket.DialOptions) (*websocket.Conn, http.Header) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), waitFor)
+	defer cancel()
+	c, resp, err := websocket.Dial(ctx, u, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	c.SetReadLimit(-1)
+	t.Cleanup(func() { _ = c.CloseNow() })
+	return c, resp.Header
+}
+
+// next returns the next message the browser was sent.
+func (b *fakeBrowser) next(t *testing.T) frame {
+	t.Helper()
+	select {
+	case f := <-b.got:
+		return f
+	case <-time.After(waitFor):
+		t.Fatal("the browser was sent nothing")
+		return frame{}
+	}
+}
+
+// nothing checks the browser is sent nothing for a short while.
+func (b *fakeBrowser) nothing(t *testing.T) {
+	t.Helper()
+	select {
+	case f := <-b.got:
+		t.Fatalf("the browser was sent %s", f.data)
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+// filters is a fake filter factory: it records each upstream it is
+// asked for, and refuses one on a private address.
+type filters struct {
+	mu   sync.Mutex
+	asks []string
+}
+
+func (f *filters) newFilter(upstream *url.URL) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.asks = append(f.asks, upstream.String())
+	if strings.HasPrefix(upstream.Hostname(), "10.") {
+		return "", errors.New("the proxy is not on the public internet")
+	}
+	return filterAddr, nil
+}
+
+func (f *filters) asked() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.asks...)
+}
+
+// logs records log lines.
+type logs struct {
+	mu    sync.Mutex
+	lines []string
+}
+
+func (l *logs) logf(format string, args ...any) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.lines = append(l.lines, fmt.Sprintf(format, args...))
+}
+
+func (l *logs) all() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]string(nil), l.lines...)
+}
+
+// setup is one relay between a test client and a fake browser.
+type setup struct {
+	browser *fakeBrowser
+	filters *filters
+	logs    *logs
+	front   string // the relay's URL
+	client  *websocket.Conn
+	header  http.Header // the relay's answer to the handshake
+	done    chan error  // what serve returned
+}
+
+func start(t *testing.T, opts *websocket.DialOptions) *setup {
+	t.Helper()
+	return startLimited(t, opts, readLimit)
+}
+
+func startLimited(t *testing.T, opts *websocket.DialOptions, limit int64) *setup {
+	t.Helper()
+	s := &setup{browser: newFakeBrowser(t), filters: &filters{}, logs: &logs{}, done: make(chan error, 1)}
+	r := &relay{devTools: s.browser.url(), newFilter: s.filters.newFilter, logf: s.logs.logf, limit: limit}
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		c, err := Accept(w, req)
+		if err != nil {
+			return
+		}
+		// Only the test's own connection's result is kept
+		err = r.serve(req.Context(), c)
+		select {
+		case s.done <- err:
+		default:
+		}
+	}))
+	t.Cleanup(front.Close)
+	s.front = front.URL
+	s.client, s.header = dial(t, front.URL, opts)
+	return s
+}
+
+func (s *setup) write(t *testing.T, msg string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), waitFor)
+	defer cancel()
+	if err := s.client.Write(ctx, websocket.MessageText, []byte(msg)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (s *setup) read(t *testing.T) (websocket.MessageType, []byte, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), waitFor)
+	defer cancel()
+	return s.client.Read(ctx)
+}
+
+func (s *setup) readText(t *testing.T) string {
+	t.Helper()
+	typ, data, err := s.read(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if typ != websocket.MessageText {
+		t.Fatalf("the client was sent a %v message", typ)
+	}
+	return string(data)
+}
+
+func TestFramesPassThrough(t *testing.T) {
+	t.Parallel()
+	s := start(t, nil)
+	up := []string{
+		`{"id":1,"method":"Browser.getVersion"}`,
+		`{"id":2,"method":"Target.setAutoAttach","params":{"autoAttach":true,"waitForDebuggerOnStart":true,"flatten":true}}`,
+		`{ "id" : 3 , "sessionId" : "S1", "method" : "Page.navigate", "params" : {"url":"https://example.com/"} }`,
+		`{"id":4,"sessionId":"S1","method":"Runtime.evaluate","params":{"expression":"1+1"}}`,
+	}
+	for _, m := range up {
+		s.write(t, m)
+	}
+	for _, m := range up {
+		if f := s.browser.next(t); f.typ != websocket.MessageText || string(f.data) != m {
+			t.Fatalf("the browser was sent %s, want %s", f.data, m)
+		}
+	}
+	// A screenshot well past the library's 32 KiB default
+	shot := `{"id":5,"sessionId":"S1","result":{"data":"` + strings.Repeat("A", 4<<20) + `"}}`
+	down := []frame{
+		{websocket.MessageText, []byte(`{"method":"Target.attachedToTarget","params":{"sessionId":"S1"}}`)},
+		{websocket.MessageText, []byte(shot)},
+		{websocket.MessageBinary, []byte{0, 1, 2, 255}},
+		{websocket.MessageText, []byte(`{"id":4,"sessionId":"S1","result":{}}`)},
+	}
+	for _, f := range down {
+		s.browser.send <- f
+	}
+	for _, want := range down {
+		typ, data, err := s.read(t)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if typ != want.typ || !bytes.Equal(data, want.data) {
+			t.Fatalf("the client was sent a %v message of %d bytes, want %v of %d", typ, len(data), want.typ, len(want.data))
+		}
+	}
+}
+
+func TestCreateContextProxyRewritten(t *testing.T) {
+	t.Parallel()
+	s := start(t, nil)
+	s.write(t, `{"id":3,"method":"Target.createBrowserContext","params":{"disposeOnDetach":true,"proxyServer":"http://proxy.example:3128","proxyBypassList":"<-loopback>,*.lan"}}`)
+	f := s.browser.next(t)
+	var got struct {
+		ID     int            `json:"id"`
+		Method string         `json:"method"`
+		Params map[string]any `json:"params"`
+	}
+	if err := json.Unmarshal(f.data, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.ID != 3 || got.Method != "Target.createBrowserContext" ||
+		got.Params["proxyServer"] != "http://"+filterAddr || got.Params["proxyBypassList"] != "<-loopback>" ||
+		got.Params["disposeOnDetach"] != true {
+		t.Fatalf("the browser was sent %s", f.data)
+	}
+	if a := s.filters.asked(); len(a) != 1 || a[0] != "http://proxy.example:3128" {
+		t.Fatalf("filters were asked for %q", a)
+	}
+}
+
+func TestCreateContextWithoutProxyPassed(t *testing.T) {
+	t.Parallel()
+	s := start(t, nil)
+	m := `{"id":3,"method":"Target.createBrowserContext","params":{"disposeOnDetach":true}}`
+	s.write(t, m)
+	if f := s.browser.next(t); string(f.data) != m {
+		t.Fatalf("the browser was sent %s", f.data)
+	}
+	if a := s.filters.asked(); len(a) != 0 {
+		t.Fatalf("filters were asked for %q", a)
+	}
+}
+
+// refused checks the client is answered with the CDP error msg for id 7,
+// and the browser is sent nothing.
+func (s *setup) refused(t *testing.T, msg string) {
+	t.Helper()
+	want := `{"id":7,"error":{"code":-32000,"message":` + strconvQuote(msg) + `}}`
+	if got := s.readText(t); got != want {
+		t.Fatalf("the client was sent %s, want %s", got, want)
+	}
+	s.browser.nothing(t)
+}
+
+func strconvQuote(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
+}
+
+func TestCreateContextPrivateProxyRefused(t *testing.T) {
+	t.Parallel()
+	s := start(t, nil)
+	s.write(t, `{"id":7,"method":"Target.createBrowserContext","params":{"proxyServer":"http://10.0.0.5:3128","proxyBypassList":"<-loopback>"}}`)
+	s.refused(t, msgProxyRefused)
+	if a := s.filters.asked(); len(a) != 1 || a[0] != "http://10.0.0.5:3128" {
+		t.Fatalf("filters were asked for %q", a)
+	}
+	// The connection goes on
+	s.write(t, `{"id":8,"method":"Browser.getVersion"}`)
+	if f := s.browser.next(t); string(f.data) != `{"id":8,"method":"Browser.getVersion"}` {
+		t.Fatalf("the browser was sent %s", f.data)
+	}
+}
+
+func TestCreateContextBadProxyRefused(t *testing.T) {
+	t.Parallel()
+	withUserinfo := (&url.URL{Scheme: "http", User: url.UserPassword("u", "p"), Host: "proxy.example:3128"}).String()
+	for name, params := range map[string]string{
+		"no scheme":         `{"proxyServer":"proxy.example:3128"}`,
+		"empty":             `{"proxyServer":""}`,
+		"userinfo":          `{"proxyServer":"` + withUserinfo + `"}`,
+		"rules":             `{"proxyServer":"http=a.example:80;https=b.example:80"}`,
+		"not a string":      `{"proxyServer":{"url":"http://proxy.example"}}`,
+		"a list alone":      `{"proxyBypassList":"<-loopback>"}`,
+		"the list a number": `{"proxyServer":"http://proxy.example","proxyBypassList":1}`,
+		"an unknown field":  `{"proxyServer":"http://proxy.example","proxyPacUrl":"http://pac.example/p.pac"}`,
+		"a nested field":    `{"proxyServer":"http://proxy.example","x":{"proxy":"http://other.example"}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := start(t, nil)
+			s.write(t, `{"id":7,"method":"Target.createBrowserContext","params":`+params+`}`)
+			s.refused(t, msgProxyFields)
+			if a := s.filters.asked(); len(a) != 0 {
+				t.Fatalf("filters were asked for %q", a)
+			}
+		})
+	}
+}
+
+func TestUnknownProxyFieldRefused(t *testing.T) {
+	t.Parallel()
+	for name, m := range map[string]string{
+		"a CDP method":       `{"id":7,"method":"Network.setProxy","params":{"proxyServer":"http://p.example"}}`,
+		"an unknown method":  `{"id":7,"method":"Divbast.anything","params":{"PROXY":"x"}}`,
+		"another key":        `{"id":7,"method":"Browser.setDownloadBehavior","params":{"behavior":"deny","proxyPacUrl":"x"}}`,
+		"outside params":     `{"id":7,"method":"Page.enable","proxyServer":"http://p.example"}`,
+		"in a page session":  `{"id":7,"sessionId":"S","method":"Target.createBrowserContext","params":{"proxyServer":"http://p.example"},"proxy":1}`,
+		"an escaped key":     `{"id":7,"method":"Page.enable","params":{"Proxy":"x"}}`,
+		"before the context": `{"id":7,"method":"Target.createTarget","params":{"url":"about:blank","proxyServer":"http://p.example"}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := start(t, nil)
+			s.write(t, m)
+			if name == "in a page session" {
+				// The answer goes to the session that asked
+				want := `{"id":7,"sessionId":"S","error":{"code":-32000,"message":` + strconvQuote(msgProxyFields) + `}}`
+				if got := s.readText(t); got != want {
+					t.Fatalf("the client was sent %s, want %s", got, want)
+				}
+				s.browser.nothing(t)
+				return
+			}
+			s.refused(t, msgProxyElsewhere)
+		})
+	}
+}
+
+func TestNestedProxyFieldRefused(t *testing.T) {
+	t.Parallel()
+	for name, m := range map[string]string{
+		"in an object": `{"id":7,"method":"Emulation.setUserAgentOverride","params":{"userAgent":"x","userAgentMetadata":{"brands":[],"proxy":{"server":"x"}}}}`,
+		"in an array":  `{"id":7,"method":"Network.setCookies","params":{"cookies":[{"name":"a","value":"b"},{"httpProxy":"x"}]}}`,
+		"deep":         `{"id":7,"method":"Runtime.callFunctionOn","params":{"arguments":[{"value":{"a":{"b":[[{"socksProxy":1}]]}}}]}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := start(t, nil)
+			s.write(t, m)
+			s.refused(t, msgProxyElsewhere)
+		})
+	}
+}
+
+func TestFetchAuthPassed(t *testing.T) {
+	t.Parallel()
+	s := start(t, nil)
+	msgs := []string{
+		// Playwright's, for a context's proxy credentials
+		`{"id":11,"sessionId":"S1","method":"Fetch.enable","params":{"handleAuthRequests":true,"patterns":[{"urlPattern":"*","requestStage":"Request"}]}}`,
+		`{"id":12,"sessionId":"S1","method":"Fetch.continueWithAuth","params":{"requestId":"interception-job-1.0","authChallengeResponse":{"response":"ProvideCredentials","username":"user","password":"secret"}}}`,
+		// pyppeteer's, then the app's own
+		`{"id":13,"sessionId":"S2","method":"Fetch.enable","params":{"handleAuthRequests":true,"patterns":[{"urlPattern":"*"}]}}`,
+		`{"id":14,"sessionId":"S2","method":"Fetch.enable","params":{"handleAuthRequests":true,"patterns":[{"resourceType":"Document","requestStage":"Response"},{"urlPattern":"*","requestStage":"Request"}]}}`,
+		`{"id":15,"sessionId":"S2","method":"Fetch.continueWithAuth","params":{"requestId":"r2","authChallengeResponse":{"response":"ProvideCredentials","username":"u","password":"p"}}}`,
+	}
+	for _, m := range msgs {
+		s.write(t, m)
+	}
+	for _, m := range msgs {
+		if f := s.browser.next(t); string(f.data) != m {
+			t.Fatalf("the browser was sent %s, want %s", f.data, m)
+		}
+	}
+	// And the browser's challenge reaches the client, its "Proxy" a value
+	ev := `{"method":"Fetch.authRequired","sessionId":"S1","params":{"requestId":"r","request":{"url":"https://example.com/"},"authChallenge":{"source":"Proxy","origin":"http://p.example:3128","scheme":"basic","realm":""}}}`
+	s.browser.send <- frame{websocket.MessageText, []byte(ev)}
+	if got := s.readText(t); got != ev {
+		t.Fatalf("the client was sent %s", got)
+	}
+}
+
+// closedWith checks the client's connection was closed with code, and
+// that serve logged exactly one line, which carries none of secret.
+func (s *setup) closedWith(t *testing.T, code websocket.StatusCode, secret string) {
+	t.Helper()
+	for {
+		_, _, err := s.read(t)
+		if err == nil {
+			continue
+		}
+		if got := websocket.CloseStatus(err); got != code {
+			t.Fatalf("the client's connection ended with %v (%v), want %v", got, err, code)
+		}
+		break
+	}
+	select {
+	case err := <-s.done:
+		if err != nil {
+			t.Fatalf("serve = %v", err)
+		}
+	case <-time.After(waitFor):
+		t.Fatal("serve did not return")
+	}
+	lines := s.logs.all()
+	if len(lines) != 1 {
+		t.Fatalf("logged %q, want one line", lines)
+	}
+	if strings.Contains(lines[0], secret) {
+		t.Fatalf("the log line %q carries the message", lines[0])
+	}
+}
+
+func TestMalformedJSONClosed(t *testing.T) {
+	t.Parallel()
+	s := start(t, nil)
+	s.write(t, `{"id":1,"method":"Page.navigate","params":{"url":"https://secret.example/?token=abc"`)
+	s.closedWith(t, websocket.StatusUnsupportedData, "secret.example")
+	s.browser.nothing(t)
+}
+
+func TestBinaryRefused(t *testing.T) {
+	t.Parallel()
+	s := start(t, nil)
+	ctx, cancel := context.WithTimeout(t.Context(), waitFor)
+	defer cancel()
+	if err := s.client.Write(ctx, websocket.MessageBinary, []byte(`{"id":1,"method":"Page.enable"}`)); err != nil {
+		t.Fatal(err)
+	}
+	s.closedWith(t, websocket.StatusUnsupportedData, "Page.enable")
+	s.browser.nothing(t)
+}
+
+// TestReadLimit holds the limit to Playwright's, and the log line to it.
+func TestReadLimit(t *testing.T) {
+	t.Parallel()
+	if readLimit != 256*1024*1024 || tooBig != "256 MiB" {
+		t.Fatalf("readLimit is %d, which the log calls %s", readLimit, tooBig)
+	}
+}
+
+// TestTooLargeClosed sends a message past a small limit: one past 256 MiB
+// takes seconds under the race detector.
+func TestTooLargeClosed(t *testing.T) {
+	t.Parallel()
+	const limit = 64 << 10
+	s := startLimited(t, nil, limit)
+	ctx, cancel := context.WithTimeout(t.Context(), waitFor)
+	defer cancel()
+	s.write(t, `{"id":1,"method":"Runtime.evaluate","params":{"expression":"`+strings.Repeat("x", limit-64)+`"}}`)
+	if f := s.browser.next(t); len(f.data) <= limit-64 {
+		t.Fatalf("the browser was sent %d bytes", len(f.data))
+	}
+	big := `{"id":2,"method":"Runtime.evaluate","params":{"expression":"` + strings.Repeat("x", limit) + `"}}`
+	// The relay may close before the whole message is written
+	_ = s.client.Write(ctx, websocket.MessageText, []byte(big))
+	s.closedWith(t, websocket.StatusMessageTooBig, "Runtime.evaluate")
+}
+
+func TestBrowserGoneClosesClient(t *testing.T) {
+	t.Parallel()
+	s := start(t, nil)
+	s.write(t, `{"id":1,"method":"Browser.getVersion"}`)
+	s.browser.next(t)
+	close(s.browser.gone)
+	for {
+		_, _, err := s.read(t)
+		if err == nil {
+			continue
+		}
+		if got := websocket.CloseStatus(err); got != websocket.StatusGoingAway {
+			t.Fatalf("the client's connection ended with %v (%v), want %v", got, err, websocket.StatusGoingAway)
+		}
+		break
+	}
+	select {
+	case err := <-s.done:
+		if err != nil {
+			t.Fatalf("serve = %v", err)
+		}
+	case <-time.After(waitFor):
+		t.Fatal("serve did not return")
+	}
+}
+
+func TestClientGoneClosesBrowser(t *testing.T) {
+	t.Parallel()
+	s := start(t, nil)
+	s.write(t, `{"id":1,"method":"Browser.getVersion"}`)
+	s.browser.next(t)
+	if err := s.client.Close(websocket.StatusNormalClosure, ""); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-s.done:
+		if err != nil {
+			t.Fatalf("serve = %v", err)
+		}
+	case <-time.After(waitFor):
+		t.Fatal("serve did not return")
+	}
+	if lines := s.logs.all(); len(lines) != 0 {
+		t.Fatalf("logged %q", lines)
+	}
+}
+
+func TestDeflateNegotiated(t *testing.T) {
+	t.Parallel()
+	s := start(t, &websocket.DialOptions{CompressionMode: websocket.CompressionNoContextTakeover})
+	if ext := s.header.Get("Sec-Websocket-Extensions"); !strings.HasPrefix(ext, "permessage-deflate") {
+		t.Fatalf("the relay answered the extensions %q", ext)
+	}
+	// Messages pass both ways, compressed
+	m := `{"id":1,"method":"Runtime.evaluate","params":{"expression":"` + strings.Repeat("a", 4096) + `"}}`
+	s.write(t, m)
+	if f := s.browser.next(t); string(f.data) != m {
+		t.Fatalf("the browser was sent %d bytes, want %d", len(f.data), len(m))
+	}
+	back := `{"id":1,"result":{"result":{"type":"string","value":"` + strings.Repeat("b", 4096) + `"}}}`
+	s.browser.send <- frame{websocket.MessageText, []byte(back)}
+	if got := s.readText(t); got != back {
+		t.Fatalf("the client was sent %d bytes, want %d", len(got), len(back))
+	}
+
+	// Playwright's own offer, as the ws library writes it with
+	// clientNoContextTakeover, which this library's client cannot send
+	ctx, cancel := context.WithTimeout(t.Context(), waitFor)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.front, http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header = http.Header{
+		"Connection":               {"Upgrade"},
+		"Upgrade":                  {"websocket"},
+		"Sec-Websocket-Version":    {"13"},
+		"Sec-Websocket-Key":        {"dGhlIHNhbXBsZSBub25jZQ=="},
+		"Sec-Websocket-Extensions": {"permessage-deflate; client_no_context_takeover; client_max_window_bits"},
+		"User-Agent":               {"Playwright/1.56.1"},
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	ext := resp.Header.Get("Sec-Websocket-Extensions")
+	if resp.StatusCode != http.StatusSwitchingProtocols || !strings.HasPrefix(ext, "permessage-deflate") || !strings.Contains(ext, "client_no_context_takeover") {
+		t.Fatalf("the relay answered %d with the extensions %q", resp.StatusCode, ext)
+	}
+}
+
+// TestServe drives the exported Serve, on a Browser's DevToolsURL.
+func TestServe(t *testing.T) {
+	t.Parallel()
+	b := newFakeBrowser(t)
+	f := &filters{}
+	done := make(chan error, 1)
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		c, err := Accept(w, req)
+		if err != nil {
+			return
+		}
+		done <- Serve(req.Context(), c, &browser.Browser{DevToolsURL: b.url()}, f.newFilter)
+	}))
+	t.Cleanup(front.Close)
+	ctx, cancel := context.WithTimeout(t.Context(), waitFor)
+	defer cancel()
+	c, _ := dial(t, front.URL, nil)
+	if err := c.Write(ctx, websocket.MessageText, []byte(`{"id":1,"method":"Target.createBrowserContext","params":{"proxyServer":"socks5://proxy.example:1080"}}`)); err != nil {
+		t.Fatal(err)
+	}
+	got := b.next(t)
+	if !strings.Contains(string(got.data), `"proxyServer":"http://`+filterAddr+`"`) {
+		t.Fatalf("the browser was sent %s", got.data)
+	}
+	_ = c.Close(websocket.StatusNormalClosure, "")
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Serve = %v", err)
+		}
+	case <-time.After(waitFor):
+		t.Fatal("Serve did not return")
+	}
+}
+
+func TestServeBrowserUnreachable(t *testing.T) {
+	t.Parallel()
+	done := make(chan error, 1)
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		c, err := Accept(w, req)
+		if err != nil {
+			return
+		}
+		r := &relay{devTools: "ws://127.0.0.1:1/devtools/browser/x", newFilter: (&filters{}).newFilter, logf: (&logs{}).logf, limit: readLimit}
+		done <- r.serve(req.Context(), c)
+	}))
+	t.Cleanup(front.Close)
+	ctx, cancel := context.WithTimeout(t.Context(), waitFor)
+	defer cancel()
+	c, _ := dial(t, front.URL, nil)
+	_, _, err := c.Read(ctx)
+	if got := websocket.CloseStatus(err); got != websocket.StatusInternalError {
+		t.Fatalf("the client's connection ended with %v (%v)", got, err)
+	}
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("serve = nil, want the dial's error")
+		}
+	case <-time.After(waitFor):
+		t.Fatal("serve did not return")
+	}
+}
