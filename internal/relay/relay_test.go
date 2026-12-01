@@ -548,6 +548,116 @@ func TestProxyBesideHeadersRefused(t *testing.T) {
 	}
 }
 
+// TestCreateContextInSessionRewritten is a createBrowserContext sent on
+// the browser session Target.attachToBrowserTarget opens: rewritten
+// alike, its sessionId kept.
+func TestCreateContextInSessionRewritten(t *testing.T) {
+	t.Parallel()
+	s := start(t, nil)
+	s.write(t, `{"id":3,"sessionId":"B1","method":"Target.createBrowserContext","params":{"proxyServer":"http://proxy.example:3128","proxyBypassList":"<-loopback>"}}`)
+	f := s.browser.next(t)
+	var got struct {
+		ID        int            `json:"id"`
+		SessionID string         `json:"sessionId"`
+		Method    string         `json:"method"`
+		Params    map[string]any `json:"params"`
+	}
+	if err := json.Unmarshal(f.data, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.ID != 3 || got.SessionID != "B1" || got.Method != "Target.createBrowserContext" ||
+		got.Params["proxyServer"] != "http://"+filterAddr || got.Params["proxyBypassList"] != "<-loopback>" {
+		t.Fatalf("the browser was sent %s", f.data)
+	}
+}
+
+// TestFlattenedSessionsPassed is each client's real session commands, all
+// flattened, which pass untouched.
+func TestFlattenedSessionsPassed(t *testing.T) {
+	t.Parallel()
+	s := start(t, nil)
+	msgs := []string{
+		// Playwright's
+		`{"id":1,"method":"Target.attachToBrowserTarget"}`,
+		`{"id":2,"method":"Target.setAutoAttach","params":{"autoAttach":true,"waitForDebuggerOnStart":true,"flatten":true}}`,
+		`{"id":3,"sessionId":"S1","method":"Target.setAutoAttach","params":{"autoAttach":true,"waitForDebuggerOnStart":true,"flatten":true}}`,
+		`{"id":4,"method":"Target.attachToTarget","params":{"targetId":"T1","flatten":true}}`,
+		// pyppeteer's
+		`{"id":5,"method":"Target.attachToTarget","params":{"targetId":"T2","flatten":true}}`,
+		`{"id":6,"sessionId":"S2","method":"Target.setAutoAttach","params":{"autoAttach":true,"waitForDebuggerOnStart":false,"flatten":true}}`,
+		// Turning auto-attach off attaches nothing
+		`{"id":7,"method":"Target.setAutoAttach","params":{"autoAttach":false,"waitForDebuggerOnStart":false}}`,
+	}
+	for _, m := range msgs {
+		s.write(t, m)
+	}
+	for _, m := range msgs {
+		if f := s.browser.next(t); string(f.data) != m {
+			t.Fatalf("the browser was sent %s, want %s", f.data, m)
+		}
+	}
+}
+
+// TestHiddenChannelsRefused is each command that would carry commands the
+// relay cannot read, or open a way out it cannot see: answered with its
+// CDP error, logged once, and never forwarded.
+func TestHiddenChannelsRefused(t *testing.T) {
+	t.Parallel()
+	inner := strconvQuote(`{"id":1,"method":"Target.createBrowserContext","params":{"proxyServer":"http://p.example"}}`)
+	for name, tc := range map[string]struct{ msg, reply, log string }{
+		"sendMessageToTarget": {
+			`{"id":7,"method":"Target.sendMessageToTarget","params":{"sessionId":"S","message":` + inner + `}}`,
+			msgMessageToTarget, logMessageToTarget,
+		},
+		"attachToTarget, no flatten": {
+			`{"id":7,"method":"Target.attachToTarget","params":{"targetId":"T"}}`, msgNotFlattened, logNotFlattened,
+		},
+		"attachToTarget, flatten false": {
+			`{"id":7,"method":"Target.attachToTarget","params":{"targetId":"T","flatten":false}}`, msgNotFlattened, logNotFlattened,
+		},
+		"attachToTarget, flatten a string": {
+			`{"id":7,"method":"Target.attachToTarget","params":{"targetId":"T","flatten":"true"}}`, msgNotFlattened, logNotFlattened,
+		},
+		"attachToTarget, no params": {
+			`{"id":7,"method":"Target.attachToTarget"}`, msgNotFlattened, logNotFlattened,
+		},
+		"setAutoAttach, no flatten": {
+			`{"id":7,"method":"Target.setAutoAttach","params":{"autoAttach":true,"waitForDebuggerOnStart":false}}`, msgNotFlattened, logNotFlattened,
+		},
+		"setAutoAttach, flatten false": {
+			`{"id":7,"method":"Target.setAutoAttach","params":{"autoAttach":true,"waitForDebuggerOnStart":true,"flatten":false}}`, msgNotFlattened, logNotFlattened,
+		},
+		"exposeDevToolsProtocol": {
+			`{"id":7,"method":"Target.exposeDevToolsProtocol","params":{"targetId":"T","bindingName":"cdp"}}`, msgExpose, logExpose,
+		},
+		"autoAttachRelated": {
+			`{"id":7,"method":"Target.autoAttachRelated","params":{"targetId":"T","waitForDebuggerOnStart":false}}`, msgAutoAttachRelated, logAutoAttachRelated,
+		},
+		"setRemoteLocations": {
+			`{"id":7,"method":"Target.setRemoteLocations","params":{"locations":[{"host":"10.0.0.1","port":9222}]}}`, msgRemoteLocations, logRemoteLocations,
+		},
+		"openDevTools": {
+			`{"id":7,"method":"Target.openDevTools","params":{"targetId":"T"}}`, msgOpenDevTools, logOpenDevTools,
+		},
+		"Tethering.bind": {
+			`{"id":7,"method":"Tethering.bind","params":{"port":9999}}`, msgTethering, logTethering,
+		},
+		"Extensions.loadUnpacked": {
+			`{"id":7,"method":"Extensions.loadUnpacked","params":{"path":"/tmp/x"}}`, msgExtensions, logExtensions,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := start(t, nil)
+			s.write(t, tc.msg)
+			s.refused(t, tc.reply)
+			if lines := s.logs.all(); len(lines) != 1 || lines[0] != tc.log {
+				t.Fatalf("logged %q, want %q", lines, tc.log)
+			}
+		})
+	}
+}
+
 func TestFetchAuthPassed(t *testing.T) {
 	t.Parallel()
 	s := start(t, nil)

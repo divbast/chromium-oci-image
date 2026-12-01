@@ -13,7 +13,9 @@
 // that filter instead, with nothing bypassing it. Any other command that
 // names a proxy anywhere, but in a header name, is answered with a CDP
 // error and goes no further, so no browser context can reach the network
-// but through a filter.
+// but through a filter. So does every command that would carry commands
+// the relay cannot read, such as a session that is not flattened, or
+// open a way out it cannot see.
 package relay
 
 import (
@@ -30,6 +32,41 @@ import (
 	"github.com/divbast/chromium-oci-image/internal/browser"
 	"github.com/divbast/chromium-oci-image/internal/egress"
 )
+
+// The CDP errors and log lines for the commands that would carry
+// commands the relay cannot read, or open a way out it cannot see.
+const (
+	msgNotFlattened      = "divbast-chromium: sessions must be flattened (flatten: true)"
+	logNotFlattened      = "divbast-chromium: refused a CDP command that opens a session that is not flattened, whose commands the relay cannot read"
+	msgMessageToTarget   = "divbast-chromium: Target.sendMessageToTarget is not supported: use flattened sessions"
+	logMessageToTarget   = "divbast-chromium: refused Target.sendMessageToTarget, which carries a command the relay cannot read"
+	msgExpose            = "divbast-chromium: Target.exposeDevToolsProtocol is not supported"
+	logExpose            = "divbast-chromium: refused Target.exposeDevToolsProtocol, which would give a page a CDP channel of its own"
+	msgAutoAttachRelated = "divbast-chromium: Target.autoAttachRelated is not supported: use Target.setAutoAttach with flatten: true"
+	logAutoAttachRelated = "divbast-chromium: refused Target.autoAttachRelated, whose sessions may not be flattened"
+	msgRemoteLocations   = "divbast-chromium: Target.setRemoteLocations is not supported"
+	logRemoteLocations   = "divbast-chromium: refused Target.setRemoteLocations, which makes the browser connect to other hosts itself"
+	msgOpenDevTools      = "divbast-chromium: Target.openDevTools is not supported"
+	logOpenDevTools      = "divbast-chromium: refused Target.openDevTools, which opens a DevTools window with a CDP channel of its own"
+	msgTethering         = "divbast-chromium: Tethering.bind is not supported"
+	logTethering         = "divbast-chromium: refused Tethering.bind, which opens a port on the browser"
+	msgExtensions        = "divbast-chromium: Extensions.loadUnpacked is not supported"
+	logExtensions        = "divbast-chromium: refused Extensions.loadUnpacked: an extension can change the browser's proxy"
+)
+
+// refusal is the CDP error and the log line a refused command gets.
+type refusal struct{ log, msg string }
+
+// refusedMethods are the commands refused whatever their params.
+var refusedMethods = map[string]refusal{
+	"Target.sendMessageToTarget":    {logMessageToTarget, msgMessageToTarget},
+	"Target.exposeDevToolsProtocol": {logExpose, msgExpose},
+	"Target.autoAttachRelated":      {logAutoAttachRelated, msgAutoAttachRelated},
+	"Target.setRemoteLocations":     {logRemoteLocations, msgRemoteLocations},
+	"Target.openDevTools":           {logOpenDevTools, msgOpenDevTools},
+	"Tethering.bind":                {logTethering, msgTethering},
+	"Extensions.loadUnpacked":       {logExtensions, msgExtensions},
+}
 
 // ErrProxyNotPublic is what a newFilter wraps in its error when it
 // refuses a proxy server for not being on the public internet, so that
@@ -81,8 +118,9 @@ func Accept(w http.ResponseWriter, r *http.Request) (*websocket.Conn, error) {
 // side ends, or ctx does. newFilter starts an egress filter for one
 // browser context, which chains to upstream but for the targets bypass
 // names, and returns its address on loopback; its error wraps
-// ErrProxyNotPublic when that is why it refused. Serve logs each fault in one line, and returns an error only
-// when the browser could not be reached.
+// ErrProxyNotPublic when that is why it refused. Serve logs each fault
+// in one line, and returns an error only when the browser could not be
+// reached.
 func Serve(ctx context.Context, client *websocket.Conn, b *browser.Browser, newFilter func(upstream *url.URL, bypass *egress.Bypass) (addr string, err error)) error {
 	r := &relay{devTools: b.DevToolsURL, newFilter: newFilter, logf: log.Printf, limit: readLimit}
 	return r.serve(ctx, client)
@@ -180,6 +218,8 @@ func (r *relay) toBrowser(ctx context.Context, client, up *websocket.Conn) {
 			return
 		}
 		if reply != nil {
+			// The library lets one message be written at a time: this
+			// waits for any browser message toClient is streaming
 			if err := client.Write(ctx, websocket.MessageText, reply); err != nil {
 				return
 			}
@@ -198,6 +238,12 @@ func (r *relay) check(data []byte) (forward, reply []byte, err error) {
 	c, err := parseCommand(data)
 	if err != nil {
 		return nil, nil, err
+	}
+	if rf, ok := refusedMethods[c.method]; ok {
+		return r.refuse(c, rf.log, rf.msg)
+	}
+	if !c.flattened() {
+		return r.refuse(c, logNotFlattened, msgNotFlattened)
 	}
 	if c.method != createContext {
 		if len(c.paramProxyKeys) > 0 || c.otherProxy {

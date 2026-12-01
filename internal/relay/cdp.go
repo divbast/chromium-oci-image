@@ -188,6 +188,26 @@ func (c *command) proxyOnlyAsAsked() bool {
 	return true
 }
 
+// flattened reports whether c, if it attaches to targets, attaches in
+// flattened mode, where each session's commands come as messages of
+// their own, with a sessionId, which the relay reads. Without flatten:
+// true, Target.attachToTarget and Target.setAutoAttach make sessions
+// whose commands travel as strings inside Target.sendMessageToTarget.
+// Turning auto-attach off attaches nothing.
+func (c *command) flattened() bool {
+	if c.method != "Target.attachToTarget" && c.method != "Target.setAutoAttach" {
+		return true
+	}
+	var params map[string]json.RawMessage
+	if json.Unmarshal(c.fields["params"], &params) != nil {
+		return false
+	}
+	if c.method == "Target.setAutoAttach" && string(params["autoAttach"]) == "false" {
+		return true
+	}
+	return string(params["flatten"]) == "true"
+}
+
 // cdpError is CDP's code for a server error.
 const cdpError = -32000
 
