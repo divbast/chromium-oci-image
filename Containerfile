@@ -162,14 +162,28 @@ RUN while read -r f; do \
     find /out ! -type l -perm /6000 -exec chmod ug-s {} +; \
     rm -rf /check /tmp/pruned
 
-# Every ELF file the image ships, traced by the runtime's own loader in a
-# chroot of the image's tree, finds every library it needs; no file or
+# Xvfb compiles its keyboard map by running xkbcomp through /bin/sh,
+# which the image does not have. xkbcomp-exec.so, preloaded into Xvfb
+# alone, takes that one call and runs xkbcomp itself, with the words the
+# shell would have given it, and refuses every other: xkbexec.sh builds
+# it hardened, and check-hardening.sh holds it to that.
+FROM toolchain AS xkbexec
+SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
+COPY build/xkbexec /src
+COPY build/xkbexec.sh build/check-hardening.sh /usr/local/bin/
+RUN install -d /out/usr/lib/divbast-chromium \
+    && xkbexec.sh /src /out/usr/lib/divbast-chromium/xkbcomp-exec.so
+
+# Every ELF file the image ships, xkbcomp-exec.so with them, traced by
+# the runtime's own loader in a chroot of the image's tree, finds every
+# library it needs; no file or
 # directory in the image is setuid or setgid; and Chromium's own version
 # is the chromium package's.
 # The image takes /out from here, so packages ship only once checked.
 FROM prune AS libcheck
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 COPY --from=runtime / /check/
+COPY --from=xkbexec /out/ /out/
 RUN cp -a /out/. /check/; \
     cp /usr/bin/env /check/tmp/env; \
     interp=$(readelf -lW /check/usr/lib/chromium/chromium | sed -n 's/.*Requesting program interpreter: \(.*\)\]$/\1/p'); \

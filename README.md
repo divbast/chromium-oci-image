@@ -28,6 +28,15 @@ DHI's package repository, each pinned to an exact version. Every image the
 build uses is pinned by tag and digest, and CI checks Docker's signature
 on each before it builds.
 
+Xvfb compiles its keyboard map by running `xkbcomp` through `/bin/sh`,
+and the image has no shell. So the image adds one small library of its
+own, `xkbcomp-exec.so`, built from this repository's C source, and the
+launcher loads it into Xvfb alone. When Xvfb asks the shell to run its
+one `xkbcomp` command, the library checks the command has exactly that
+shape and runs `xkbcomp` itself, with the same arguments the shell would
+have given it. It refuses every other command, and no shell ever runs.
+It is built with the usual hardening, which the build checks.
+
 Only what the image uses ships. The build keeps Chromium, Xvfb, the fonts
 and the libraries those programs load, which it finds by running the
 system's own loader over every program and library it keeps, and the
@@ -51,9 +60,8 @@ container. The image leaves these out:
 - the desktop helpers: `xdg-open` and its tools, the small X programs
   such as `xprop`, the settings store, the image loaders, the colour
   service and the file type database
-- GTK 3 and its icon themes. Chromium without a window never loads GTK.
-  Whether Chromium with a window, under Xvfb, needs it is not tested
-  yet: that is checked when the windowed mode is built
+- GTK 3 and its icon themes. Chromium does not need GTK, with or
+  without a window: under Xvfb it draws its window and toolbar itself
 - Mesa's OpenGL drivers and LLVM, which they need: Chromium draws pages
   with its own software renderer, SwiftShader, which it ships, and its
   screenshots and WebGL are the same with or without Mesa. GBM's GPU
