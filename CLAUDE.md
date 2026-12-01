@@ -13,9 +13,9 @@ Chromium's namespace sandbox start without a capability.
 
 The image is to be `ghcr.io/divbast/chromium`, a general browser other
 divbast images connect to over the Chrome DevTools Protocol. Its PID 1,
-`divbast-chromium`, which starts one sandboxed Chromium per connection,
-is not built yet: for now the image is Chromium, its libraries, Xvfb and
-fonts, and its entrypoint is Chromium itself. It publishes nothing to
+`divbast-chromium serve`, takes connections on port 3000 and starts one
+sandboxed Chromium per connection, after checking at boot that a
+renderer starts in its seccomp-bpf sandbox. It publishes nothing to
 ghcr.io: its publish job rehearses. The organisation's settings, rulesets
 and Renovate wiring live in `divbast/infra`.
 
@@ -149,7 +149,13 @@ Docker's signature on each before anything is built:
   (`build/check-execl.sh`), since the keymap library would then be
   passed by, and holds `chromium --version` to the
   `chromium` package's version. The image takes the tree from here alone
-- **the final stage** is the runtime with that tree, as uid 65532
+- **`launcher`** builds `divbast-chromium`, static, from `cmd/` and
+  `internal/`, with `chromium-seccomp.json` built in (`seccomp.go`), so
+  `seccomp-profile` prints the profile with no file
+- **the final stage** is the runtime with that tree and the launcher, as
+  uid 65532: `ENTRYPOINT ["/usr/local/bin/divbast-chromium","serve"]`,
+  port 3000, and a `HEALTHCHECK` of `divbast-chromium health`, which asks
+  the status endpoint on `127.0.0.1:3001`
 
 `closure.sh`, `prune.sh`, `xkbexec.sh`, `check-hardening.sh` and
 `check-execl.sh` are build-stage checks under "Code quality"'s rules: `build/closure_test.go`
@@ -221,7 +227,10 @@ the server's Popen, each other `execl` shape with it, and has
   container it starts runs under `harness.Contract`, the exact confinement
   the contract claims, so a check can never pass under looser settings
   than the image ships with. Extra flags go only through `Extra`, and only
-  the seccomp profile does
+  the seccomp profile does. One test runs outside the harness:
+  `TestVersionAsPublishRunsIt` runs divbast/ci's app-publish line for the
+  version command exactly as ci writes it, with no tmpfs and the engine's
+  default seccomp filter, since that line is what tags the image
 - **Go is modern and idiomatic, and linted strictly**, under ci's
   `go/golangci.yml`. Bash is for what is short and will stay so: the
   justfile's recipes. A check that runs inside a Containerfile build stage

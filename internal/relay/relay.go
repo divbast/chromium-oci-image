@@ -29,7 +29,6 @@ import (
 
 	"github.com/coder/websocket"
 
-	"github.com/divbast/chromium-oci-image/internal/browser"
 	"github.com/divbast/chromium-oci-image/internal/egress"
 )
 
@@ -114,15 +113,16 @@ func Accept(w http.ResponseWriter, r *http.Request) (*websocket.Conn, error) {
 	return websocket.Accept(w, r, &websocket.AcceptOptions{CompressionMode: websocket.CompressionContextTakeover})
 }
 
-// Serve relays CDP between client and b's DevTools websocket until either
+// Serve relays CDP between client and a browser's DevTools websocket,
+// devTools, on loopback, until either
 // side ends, or ctx does. newFilter starts an egress filter for one
 // browser context, which chains to upstream but for the targets bypass
 // names, and returns its address on loopback; its error wraps
 // ErrProxyNotPublic when that is why it refused. Serve logs each fault
 // in one line, and returns an error only when the browser could not be
 // reached.
-func Serve(ctx context.Context, client *websocket.Conn, b *browser.Browser, newFilter func(upstream *url.URL, bypass *egress.Bypass) (addr string, err error)) error {
-	r := &relay{devTools: b.DevToolsURL, newFilter: newFilter, logf: log.Printf, limit: readLimit}
+func Serve(ctx context.Context, client *websocket.Conn, devTools string, newFilter func(upstream *url.URL, bypass *egress.Bypass) (addr string, err error)) error {
+	r := &relay{devTools: devTools, newFilter: newFilter, logf: log.Printf, limit: readLimit}
 	return r.serve(ctx, client)
 }
 

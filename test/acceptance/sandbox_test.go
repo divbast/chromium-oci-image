@@ -5,6 +5,7 @@ package acceptance
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -109,4 +110,9 @@ func TestNoSandboxWithoutProfile(t *testing.T) {
 	if t.Failed() {
 		t.Logf("chromium's stderr:\n%s", stderr)
 	}
+}
+
+// readProfile reads the repository's seccomp profile.
+func readProfile() ([]byte, error) {
+	return os.ReadFile(profile)
 }

@@ -13,6 +13,16 @@
 //   - crash: as port, and starts a child that runs until it is killed,
 //     writing the child's PID to child beside it; once the file crash
 //     appears beside it, it exits 1, leaving the child behind
+//   - sandbox: logs to stderr, as Chromium does at --v=1, a few lines and
+//     then that a renderer's seccomp-bpf sandbox is on, prints the page
+//     to stdout, and exits 0
+//   - longline: as sandbox, after a first line of 256 KiB
+//   - nosandbox: logs the line Chromium stops on when it finds no
+//     sandbox, and exits 1
+//   - quiet: logs nothing, prints the page and exits 0
+//
+// With --version it records nothing, and prints the file version beside
+// it, exiting 0, or exits 3 when there is none.
 //
 // Run as Xvfb, by a link of that name, it records itself in
 // record-xvfb.json instead, and acts as the file xvfbmode beside it says,
@@ -86,6 +96,14 @@ func run() int {
 		return 2
 	}
 	dir := filepath.Dir(self)
+	if len(os.Args) == 2 && os.Args[1] == "--version" {
+		v, err := os.ReadFile(filepath.Join(dir, "version"))
+		if err != nil {
+			return 3
+		}
+		_, _ = os.Stdout.Write(v)
+		return 0
+	}
 	mode, err := os.ReadFile(filepath.Join(dir, "mode"))
 	if err != nil {
 		return 2
@@ -100,6 +118,17 @@ func run() int {
 		return 0
 	case "exit":
 		return 1
+	case "sandbox":
+		return logSandbox(false)
+	case "longline":
+		return logSandbox(true)
+	case "nosandbox":
+		_, _ = os.Stderr.WriteString("[1:1:1201/000000.000001:FATAL:content/browser/zygote_host/zygote_host_impl_linux.cc:128] " +
+			"No usable sandbox! If you are running on Ubuntu 23.10+ or another Linux distro that has disabled unprivileged user namespaces with AppArmor, see https://chromium.googlesource.com/chromium/src/+/main/docs/security/apparmor-userns-restrictions.md.\n")
+		return 1
+	case "quiet":
+		_, _ = os.Stdout.WriteString(page)
+		return 0
 	case "ignoreterm":
 		signal.Ignore(syscall.SIGTERM)
 	}
@@ -143,4 +172,24 @@ func atomicWrite(path string, b []byte) error {
 		return err
 	}
 	return os.Rename(path+".tmp", path)
+}
+
+// page is what the fake prints for --dump-dom.
+const page = "<html><head></head><body><p>ok</p></body></html>\n"
+
+// logSandbox logs as Chromium does at --v=1 when a renderer's sandbox
+// starts, after a 256 KiB line when long is set, and prints the page.
+func logSandbox(long bool) int {
+	if long {
+		_, _ = os.Stderr.WriteString(strings.Repeat("x", 256<<10) + "\n")
+	}
+	for _, line := range []string{
+		"[1:1:1201/000000.000001:ERROR:dbus/bus.cc:405] Failed to connect to the bus",
+		"[94:1:1201/000000.000002:VERBOSE1:sandbox/policy/linux/sandbox_linux.cc:78] Activated seccomp-bpf sandbox for process type: renderer.",
+		"[3:3:1201/000000.000003:VERBOSE1:content/browser/renderer_host/render_process_host_impl.cc:1] done",
+	} {
+		_, _ = os.Stderr.WriteString(line + "\n")
+	}
+	_, _ = os.Stdout.WriteString(page)
+	return 0
 }

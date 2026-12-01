@@ -227,17 +227,43 @@ RUN cp -a /out/. /check/; \
     fi; \
     rm -rf /check /tmp/elf /tmp/list /tmp/missing /tmp/setid
 
+# divbast-chromium, the image's PID 1, from this repository's Go code,
+# static, with the seccomp profile built into it, so that its
+# seccomp-profile command needs no file. go.mod's replace names ./.ci,
+# which the build context leaves out: the launcher imports nothing from
+# divbast/ci, so Go never looks for it. Its one module from outside,
+# coder/websocket, is fetched by go.sum's hash.
+FROM toolchain AS launcher
+WORKDIR /src
+COPY go.mod go.sum seccomp.go chromium-seccomp.json ./
+COPY cmd/divbast-chromium/ cmd/divbast-chromium/
+COPY internal/ internal/
+RUN CGO_ENABLED=0 GOFLAGS=-mod=readonly GOTOOLCHAIN=local \
+    go build -trimpath -ldflags="-s -w" -o /out/divbast-chromium ./cmd/divbast-chromium
+
 FROM runtime
 
 # Root-owned, and never written: Chromium writes to /tmp alone. The
 # packages come from the stage that checked them, with their entries in
 # /var/lib/dpkg/status.d.
 COPY --from=libcheck /out /
+COPY --from=launcher /out/divbast-chromium /usr/local/bin/divbast-chromium
 
 LABEL org.opencontainers.image.source="https://github.com/divbast/chromium-oci-image" \
     org.opencontainers.image.url="https://github.com/divbast/chromium-oci-image" \
     org.opencontainers.image.title="chromium" \
+    org.opencontainers.image.description="Debian's Chromium, in both of its sandbox layers, served over the Chrome DevTools Protocol on port 3000" \
     org.opencontainers.image.licenses="BSD-2-Clause"
 
+EXPOSE 3000
+# Exec form: the shell form would need /bin/sh, which the image does not
+# have. health asks the status endpoint within 3 s and runs
+# chromium --version within its own 8 s, under the 10 s timeout. Podman
+# reads no HEALTHCHECK from an image published as an OCI index: its users
+# pass the same array as --health-cmd.
+HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
+    CMD ["/usr/local/bin/divbast-chromium", "health"]
 USER 65532:65532
-ENTRYPOINT ["/usr/lib/chromium/chromium"]
+# The launcher, as PID 1: it checks Chromium's sandbox, then serves the
+# Chrome DevTools Protocol on 3000, one sandboxed Chromium per connection
+ENTRYPOINT ["/usr/local/bin/divbast-chromium", "serve"]

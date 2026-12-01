@@ -10,9 +10,11 @@ divbast images, such as changedetection.io, are to connect to it over the
 Chrome DevTools Protocol.
 
 The image is to be published as `ghcr.io/divbast/chromium`. It is not
-published yet, and its launcher, which serves DevTools connections, is
-not built yet: today the image holds Chromium, the libraries it needs,
-Xvfb and fonts, and runs Chromium directly.
+published yet. Its launcher, `divbast-chromium`, serves DevTools
+connections on port 3000 and starts one sandboxed Chromium for each. It
+needs the seccomp profile `chromium-seccomp.json`, which
+`divbast-chromium seccomp-profile` prints; without it, the launcher
+stops at start and says so in one line.
 
 ## Base
 

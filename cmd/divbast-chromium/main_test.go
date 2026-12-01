@@ -1,0 +1,506 @@
+// SPDX-License-Identifier: BSD-2-Clause
+// SPDX-FileCopyrightText: 2026 Aryan Ameri <github@aryan.ameri.coffee>
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"github.com/divbast/chromium-oci-image/internal/options"
+	"github.com/divbast/chromium-oci-image/internal/pool"
+	"github.com/divbast/chromium-oci-image/internal/settings"
+	"github.com/divbast/chromium-oci-image/internal/status"
+	"github.com/divbast/chromium-oci-image/internal/supervise"
+)
+
+// waitFor bounds every wait here, so a test that goes wrong fails rather
+// than hangs.
+const waitFor = 15 * time.Second
+
+// token is the launcher's token in these tests.
+const token = "a-token-of-the-tests-0123456789-abcdef"
+
+// version is what the fake Chromium prints for --version.
+const version = "156.0.8078.114"
+
+// fakeBin is the browser package's fakechromium, which TestMain builds.
+var fakeBin string
+
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "fakechromium-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	fakeBin = filepath.Join(dir, "chromium")
+	// Built before the reaper runs, which would collect go build's status
+	build := exec.CommandContext(context.Background(), "go", "build", "-o", fakeBin, "../../internal/browser/testdata/fakechromium") //nolint:gosec // G204: go, building the repository's own fake into a folder of its own
+	build.Stdout, build.Stderr = os.Stderr, os.Stderr
+	if err := build.Run(); err != nil {
+		fmt.Fprintln(os.Stderr, "building fakechromium:", err)
+		os.Exit(1)
+	}
+	supervise.BecomeSubreaper()
+	code := m.Run()
+	_ = os.RemoveAll(dir)
+	os.Exit(code)
+}
+
+// fakeChromium makes a folder holding the fake, acting as mode says and
+// printing version for --version, and returns the fake's path.
+func fakeChromium(t *testing.T, mode string) string {
+	t.Helper()
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "chromium")
+	if err := os.Link(fakeBin, bin); err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string]string{"mode": mode, "version": "Chromium " + version + " \n"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return bin
+}
+
+// lockedBuffer is a buffer the launcher and a test can use at once.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+// echoDevTools is a stand-in for a Chromium's DevTools websocket: it
+// sends back every message.
+func echoDevTools(t *testing.T) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer func() { _ = c.CloseNow() }()
+		for {
+			typ, data, err := c.Read(r.Context())
+			if err != nil {
+				return
+			}
+			if err := c.Write(r.Context(), typ, data); err != nil {
+				return
+			}
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return "ws" + strings.TrimPrefix(srv.URL, "http") + "/devtools/browser/fake"
+}
+
+// browsers is a fake start: it hands out a DevTools URL, or fails, and
+// counts the browsers started and stopped.
+type browsers struct {
+	devTools string
+	fail     error
+	started  atomic.Int32
+	stopped  atomic.Int32
+}
+
+func (b *browsers) start(_ context.Context, _ options.Options, _ settings.Settings, proxyAddr string) (devTools string, stop func(), err error) {
+	if proxyAddr == "" {
+		return "", nil, errors.New("no egress filter")
+	}
+	if b.fail != nil {
+		return "", nil, b.fail
+	}
+	b.started.Add(1)
+	var once sync.Once
+	return b.devTools, func() { once.Do(func() { b.stopped.Add(1) }) }, nil
+}
+
+// testSettings are the launcher's settings here: one browser at most,
+// and a connection past it refused at once.
+func testSettings() settings.Settings {
+	return settings.Settings{Token: token, MaxBrowsers: 1, StartTimeout: waitFor, QueueTimeout: waitFor, DropExcess: true}
+}
+
+// dial opens a websocket to the launcher at base with the query q, and
+// returns the connection, or the HTTP answer that refused it.
+func dial(t *testing.T, base, q string) (c *websocket.Conn, code int, body, retryAfter string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), waitFor)
+	defer cancel()
+	c, resp, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(base, "http")+"/?"+q, nil)
+	if err == nil {
+		t.Cleanup(func() { _ = c.CloseNow() })
+		return c, http.StatusSwitchingProtocols, "", ""
+	}
+	if resp == nil {
+		t.Fatalf("no answer: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var b bytes.Buffer
+	_, _ = b.ReadFrom(resp.Body)
+	return nil, resp.StatusCode, b.String(), resp.Header.Get("Retry-After")
+}
+
+// echoes checks c is relayed to the DevTools stand-in and back.
+func echoes(t *testing.T, c *websocket.Conn) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), waitFor)
+	defer cancel()
+	const m = `{"id":1,"method":"Browser.getVersion"}`
+	if err := c.Write(ctx, websocket.MessageText, []byte(m)); err != nil {
+		t.Fatal(err)
+	}
+	if _, got, err := c.Read(ctx); err != nil || string(got) != m {
+		t.Fatalf("read %q, %v, want %q back", got, err, m)
+	}
+}
+
+// TestHandshakeStatusCodes holds each outcome of the handshake to its
+// answer, in the order token, options, slot, browser: a refusal never
+// starts a browser, and never echoes the token or an option's value.
+func TestHandshakeStatusCodes(t *testing.T) {
+	t.Parallel()
+	const secretValue = "s3cr3t-value"
+	for _, c := range []struct {
+		name     string
+		query    string
+		busy     bool  // a browser already holds the one slot
+		fail     error // the browser's start fails
+		want     int
+		body     string
+		logged   string
+		starts   int32
+		retry    string
+		notFound string // a plain GET to this path instead
+	}{
+		{name: "plain GET", notFound: "/", want: http.StatusNotFound, body: "This port takes Chrome DevTools Protocol connections over a websocket only.\n"},
+		{name: "discovery", notFound: "/json/version", want: http.StatusNotFound, body: "This port takes Chrome DevTools Protocol connections over a websocket only.\n"},
+		{name: "no token", query: "--lang=de-DE", want: http.StatusUnauthorized, body: "The token is missing or wrong.\n", logged: "its token is missing or wrong"},
+		{name: "wrong token", query: "token=" + secretValue + "-0123456789-0123456789", want: http.StatusUnauthorized, body: "The token is missing or wrong.\n", logged: "its token is missing or wrong"},
+		{name: "token before options", query: "token=wrong&--no-sandbox=" + secretValue, want: http.StatusUnauthorized, body: "The token is missing or wrong.\n", logged: "its token is missing or wrong"},
+		{name: "option not allowed", query: "token=" + token + "&--no-sandbox=" + secretValue, want: http.StatusBadRequest, body: "an option \"--no-sandbox\" is not allowed\n", logged: "an option \"--no-sandbox\" is not allowed"},
+		{name: "bad value", query: "token=" + token + "&--window-size=" + secretValue, want: http.StatusBadRequest, body: "the option \"--window-size\" is not valid: it must be width,height, each from 1 to 16384\n", logged: "the option \"--window-size\" is not valid"},
+		{name: "options before the slot", query: "token=" + token + "&foo=" + secretValue, busy: true, want: http.StatusBadRequest, body: "an option \"foo\" is not allowed\n", logged: "an option \"foo\" is not allowed", starts: 1},
+		{name: "busy", query: "token=" + token, busy: true, want: http.StatusServiceUnavailable, body: "Every browser slot is taken. Try again later.\n", logged: "every browser slot is taken", starts: 1, retry: "10"},
+		{name: "start fails", query: "token=" + token, fail: errors.New("browser: Chromium ended before it opened its DevTools port"), want: http.StatusBadGateway, body: "The browser could not be started.\n", logged: "its browser could not be started: browser: Chromium ended before it opened its DevTools port"},
+		{name: "relayed", query: "token=" + token + "&--lang=de-DE&timeout=603000", want: http.StatusSwitchingProtocols, starts: 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			b := &browsers{devTools: echoDevTools(t), fail: c.fail}
+			s := testSettings()
+			var log lockedBuffer
+			st := status.New(version)
+			h := newHandler(s, st, pool.NewPool(s), b.start, &log)
+			srv := httptest.NewServer(h)
+			t.Cleanup(srv.Close)
+			if c.busy {
+				held, code, _, _ := dial(t, srv.URL, "token="+token)
+				if code != http.StatusSwitchingProtocols {
+					t.Fatalf("the first connection got %d", code)
+				}
+				echoes(t, held)
+			}
+			var code int
+			var body, retry string
+			if c.notFound != "" {
+				req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, srv.URL+c.notFound, http.NoBody)
+				if err != nil {
+					t.Fatal(err)
+				}
+				resp, err := srv.Client().Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var buf bytes.Buffer
+				_, _ = buf.ReadFrom(resp.Body)
+				_ = resp.Body.Close()
+				code, body = resp.StatusCode, buf.String()
+			} else {
+				var conn *websocket.Conn
+				conn, code, body, retry = dial(t, srv.URL, c.query)
+				if conn != nil {
+					echoes(t, conn)
+				}
+			}
+			if code != c.want || body != c.body {
+				t.Errorf("answered %d %q, want %d %q", code, body, c.want, c.body)
+			}
+			if retry != c.retry {
+				t.Errorf("Retry-After %q, want %q", retry, c.retry)
+			}
+			if got := b.started.Load(); got != c.starts {
+				t.Errorf("%d browsers started, want %d", got, c.starts)
+			}
+			logged := log.String()
+			if c.logged != "" && !strings.Contains(logged, c.logged) {
+				t.Errorf("logged %q, want a line with %q", logged, c.logged)
+			}
+			for _, secret := range []string{token, secretValue} {
+				if strings.Contains(logged, secret) || strings.Contains(body, secret) {
+					t.Errorf("the log %q or the body %q holds what the client sent", logged, body)
+				}
+			}
+			wantStatus := status.Report{Chromium: version, LastStart: "ok"}
+			if c.fail != nil {
+				wantStatus.LastStart = "failed"
+			}
+			if got := st.Report(); got != wantStatus {
+				t.Errorf("status %+v, want %+v", got, wantStatus)
+			}
+		})
+	}
+}
+
+// TestStopAfterClose: when the client goes, its browser is stopped and
+// its slot freed for the next.
+func TestStopAfterClose(t *testing.T) {
+	t.Parallel()
+	b := &browsers{devTools: echoDevTools(t)}
+	s := testSettings()
+	srv := httptest.NewServer(newHandler(s, status.New(version), pool.NewPool(s), b.start, &lockedBuffer{}))
+	t.Cleanup(srv.Close)
+	for i := range 3 {
+		c, code, _, _ := dial(t, srv.URL, "token="+token)
+		if code != http.StatusSwitchingProtocols {
+			t.Fatalf("connection %d got %d", i, code)
+		}
+		echoes(t, c)
+		_ = c.Close(websocket.StatusNormalClosure, "")
+		deadline := time.Now().Add(waitFor)
+		for b.stopped.Load() != int32(i+1) && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if got := b.stopped.Load(); got != int32(i+1) {
+			t.Fatalf("%d browsers stopped after %d connections closed", got, i+1)
+		}
+	}
+}
+
+// serveConfig is a launcher on loopback at ports the system picks, with
+// the fake Chromium in mode and a fake start, telling up its addresses.
+func serveConfig(t *testing.T, mode string, b *browsers, up chan<- [2]string) config {
+	t.Helper()
+	env := map[string]string{"CHROMIUM_TOKEN": token, "CHROME_START_TIMEOUT": "10"}
+	return config{
+		getenv:     func(k string) string { return env[k] },
+		chromium:   fakeChromium(t, mode),
+		appAddr:    "127.0.0.1:0",
+		statusAddr: "127.0.0.1:0",
+		start:      b.start,
+		stopWithin: stopWithin,
+		listening:  func(app, st string) { up <- [2]string{app, st} },
+	}
+}
+
+// bootLine is the one line the launcher stops on when Chromium's
+// sandbox cannot start.
+const bootLine = "divbast-chromium: Chromium's sandbox cannot start: run the container with --security-opt seccomp=chromium-seccomp.json (print it with: divbast-chromium seccomp-profile)"
+
+// TestBootFailsWithoutSandbox: a Chromium that finds no sandbox stops
+// the launcher at boot, exit 1, with the one line naming the profile, and
+// nothing ever listens.
+func TestBootFailsWithoutSandbox(t *testing.T) {
+	t.Parallel()
+	up := make(chan [2]string, 1)
+	cfg := serveConfig(t, "nosandbox", &browsers{}, up)
+	var stdout, stderr lockedBuffer
+	code := run(t.Context(), []string{"serve"}, &stdout, &stderr, &cfg)
+	if code != 1 {
+		t.Errorf("serve exited %d, want 1", code)
+	}
+	var own []string
+	for line := range strings.Lines(stderr.String()) {
+		if strings.HasPrefix(line, "divbast-chromium:") {
+			own = append(own, strings.TrimSuffix(line, "\n"))
+		}
+	}
+	if len(own) != 1 || own[0] != bootLine {
+		t.Errorf("the launcher said %q, want exactly %q", own, bootLine)
+	}
+	if !strings.Contains(stderr.String(), "No usable sandbox!") {
+		t.Errorf("Chromium's own line did not reach the log: %q", stderr.String())
+	}
+	select {
+	case <-up:
+		t.Error("the launcher listened, with no sandbox")
+	default:
+	}
+}
+
+// TestSIGTERMStopsAll: SIGTERM closes every open connection, stops
+// every browser, closes the listeners, and the launcher exits 0.
+func TestSIGTERMStopsAll(t *testing.T) { //nolint:paralleltest // it sends SIGTERM to the test process, which another test's launcher would take
+	b := &browsers{devTools: echoDevTools(t)}
+	up := make(chan [2]string, 1)
+	cfg := serveConfig(t, "sandbox", b, up)
+	env := cfg.getenv
+	cfg.getenv = func(k string) string {
+		if k == "MAX_CONCURRENT_CHROME_PROCESSES" {
+			return "2"
+		}
+		return env(k)
+	}
+	var stdout, stderr lockedBuffer
+	done := make(chan int, 1)
+	go func() { done <- run(t.Context(), []string{"serve"}, &stdout, &stderr, &cfg) }()
+	var addrs [2]string
+	select {
+	case addrs = <-up:
+	case code := <-done:
+		t.Fatalf("serve exited %d before listening: %s", code, stderr.String())
+	case <-time.After(waitFor):
+		t.Fatal("serve never listened")
+	}
+	base := "http://" + addrs[0]
+	conns := make([]*websocket.Conn, 0, 2)
+	for range 2 {
+		c, code, _, _ := dial(t, base, "token="+token)
+		if code != http.StatusSwitchingProtocols {
+			t.Fatalf("got %d", code)
+		}
+		echoes(t, c)
+		conns = append(conns, c)
+	}
+	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Errorf("serve exited %d, want 0: %s", code, stderr.String())
+		}
+	case <-time.After(stopWithin + 5*time.Second):
+		t.Fatal("serve did not stop")
+	}
+	if got := b.stopped.Load(); got != 2 {
+		t.Errorf("%d browsers stopped, want 2", got)
+	}
+	for i, c := range conns {
+		ctx, cancel := context.WithTimeout(t.Context(), waitFor)
+		if _, _, err := c.Read(ctx); err == nil {
+			t.Errorf("connection %d is still open", i)
+		}
+		cancel()
+	}
+	for _, a := range addrs {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+a+"/", http.NoBody)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp, err := http.DefaultClient.Do(req); err == nil {
+			_ = resp.Body.Close()
+			t.Errorf("%s still answers", a)
+		}
+		cancel()
+	}
+}
+
+// TestHealthLines: health is silent and exits 0 when the launcher is
+// healthy, and prints one line and exits 1 when it is not.
+func TestHealthLines(t *testing.T) {
+	t.Parallel()
+	st := status.New(version)
+	srv := httptest.NewServer(st.Handler())
+	t.Cleanup(srv.Close)
+	proc := t.TempDir()
+	if err := os.Mkdir(filepath.Join(proc, "net"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const tcp6 = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n" +
+		"   0: 00000000000000000000000000000000:0BB8 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000 65532        0 1 1 0000000000000000 100 0 0 10 0\n"
+	if err := os.WriteFile(filepath.Join(proc, "net", "tcp6"), []byte(tcp6), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name, url, want string
+		code            int
+	}{
+		{"healthy", srv.URL + "/healthz", "", 0},
+		{"no launcher", "http://127.0.0.1:1/healthz", "divbast-chromium: unhealthy: the launcher's status endpoint did not answer: ", 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := config{chromium: fakeChromium(t, "port"), statusURL: c.url, proc: proc, appPort: 3000}
+			var stdout, stderr lockedBuffer
+			code := run(t.Context(), []string{"health"}, &stdout, &stderr, &cfg)
+			out := stdout.String() + stderr.String()
+			if code != c.code {
+				t.Errorf("health exited %d, want %d", code, c.code)
+			}
+			if c.want == "" && out != "" {
+				t.Errorf("health printed %q, want nothing", out)
+			}
+			if c.want != "" && (!strings.HasPrefix(out, c.want) || strings.Count(out, "\n") != 1) {
+				t.Errorf("health printed %q, want one line starting %q", out, c.want)
+			}
+		})
+	}
+}
+
+// TestSeccompProfileMatchesRepoFile: seccomp-profile prints the profile
+// the binary carries, which is the repository's, byte for byte.
+func TestSeccompProfileMatchesRepoFile(t *testing.T) {
+	t.Parallel()
+	want, err := os.ReadFile("../../chromium-seccomp.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr lockedBuffer
+	if code := run(t.Context(), []string{"seccomp-profile"}, &stdout, &stderr, &config{}); code != 0 {
+		t.Fatalf("seccomp-profile exited %d: %s", code, stderr.String())
+	}
+	if got := stdout.String(); got != string(want) {
+		t.Errorf("seccomp-profile printed %d bytes that are not the repository's %d", len(got), len(want))
+	}
+}
+
+// TestVersionCommand: version prints Chromium's dotted version alone.
+func TestVersionCommand(t *testing.T) {
+	t.Parallel()
+	cfg := config{chromium: fakeChromium(t, "port")}
+	var stdout, stderr lockedBuffer
+	if code := run(t.Context(), []string{"version"}, &stdout, &stderr, &cfg); code != 0 || stdout.String() != version+"\n" || stderr.String() != "" {
+		t.Errorf("version exited %d, printed %q and %q, want 0 and %q", code, stdout.String(), stderr.String(), version+"\n")
+	}
+}
+
+// TestUsage: anything but one known command is a usage error, exit 2.
+func TestUsage(t *testing.T) {
+	t.Parallel()
+	for _, args := range [][]string{nil, {"start"}, {"version", "extra"}} {
+		var stdout, stderr lockedBuffer
+		if code := run(t.Context(), args, &stdout, &stderr, &config{}); code != 2 ||
+			stderr.String() != "usage: divbast-chromium serve|health|version|seccomp-profile\n" {
+			t.Errorf("%q: exited %d, printed %q", args, code, stderr.String())
+		}
+	}
+}

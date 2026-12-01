@@ -19,7 +19,6 @@ import (
 
 	"github.com/coder/websocket"
 
-	"github.com/divbast/chromium-oci-image/internal/browser"
 	"github.com/divbast/chromium-oci-image/internal/egress"
 )
 
@@ -855,7 +854,7 @@ func TestDeflateNegotiated(t *testing.T) {
 	}
 }
 
-// TestServe drives the exported Serve, on a Browser's DevToolsURL.
+// TestServe drives the exported Serve, on a browser's DevTools URL.
 func TestServe(t *testing.T) {
 	t.Parallel()
 	b := newFakeBrowser(t)
@@ -866,7 +865,7 @@ func TestServe(t *testing.T) {
 		if err != nil {
 			return
 		}
-		done <- Serve(req.Context(), c, &browser.Browser{DevToolsURL: b.url()}, f.newFilter)
+		done <- Serve(req.Context(), c, b.url(), f.newFilter)
 	}))
 	t.Cleanup(front.Close)
 	ctx, cancel := context.WithTimeout(t.Context(), waitFor)
