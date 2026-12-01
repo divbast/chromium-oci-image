@@ -464,9 +464,10 @@ send none of these.
 
 With `CHROME_HEADFUL=true`, or `headful=true` in one connection's URL,
 the browser runs with a window, on an Xvfb display of its own, which
-stops with it. The display takes no network connections, and lets in only
-that browser. Some sites treat a browser without a window differently;
-otherwise there is no need for one.
+stops with it. The display takes no network connections: it listens on
+no TCP port and no abstract socket, only on its socket file in `/tmp`,
+and it lets in only that browser. Some sites treat a browser without a
+window differently; otherwise there is no need for one.
 
 ### Proxies
 

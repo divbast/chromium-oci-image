@@ -248,6 +248,9 @@ func checkHeadful(ctx context.Context, out *probekit.Output) {
 
 	display, auth := xArgs(x.argv)
 	socket := "/tmp/.X11-unix/X" + display
+	abstract, err := abstractSockets("@" + socket)
+	out.Record(err == nil && abstract == 0, "Xvfb listens on no abstract socket, only on its file in /tmp", "none",
+		fmt.Sprintf("%d, %v", abstract, err))
 	got, err := xConnect(ctx, socket, "", nil)
 	out.Record(err == nil && got == xFailed, "Xvfb refuses a client without its cookie", "setup failed (0)", fmt.Sprintf("%d, %v", got, err))
 	cookie, err := readCookie(auth, display)
@@ -256,6 +259,23 @@ func checkHeadful(ctx context.Context, out *probekit.Output) {
 		got, err = xConnect(ctx, socket, cookieName, cookie)
 		out.Record(err == nil && got == xSuccess, "Xvfb takes a client with its cookie", "setup succeeded (1)", fmt.Sprintf("%d, %v", got, err))
 	}
+}
+
+// abstractSockets counts the Unix sockets in /proc/net/unix bound to the
+// abstract name, which is written with an @ before it.
+func abstractSockets(name string) (int, error) {
+	b, err := os.ReadFile("/proc/net/unix")
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for line := range strings.Lines(string(b)) {
+		f := strings.Fields(line)
+		if len(f) >= 8 && f[7] == name {
+			n++
+		}
+	}
+	return n, nil
 }
 
 // xArgs reads Xvfb's display number and -auth file from its argv.

@@ -105,7 +105,11 @@ func (l *launcher) startXvfb(ctx context.Context, deadline <-chan time.Time,
 	argv := []string{
 		l.xvfb, ":" + strconv.Itoa(n),
 		"-screen", "0", strconv.Itoa(w) + "x" + strconv.Itoa(h) + "x24",
+		// No TCP port, and no abstract socket, which any process in the
+		// container's network namespace could reach: its socket file in
+		// /tmp alone
 		"-nolisten", "tcp",
+		"-nolisten", "local",
 		"-auth", auth,
 		"-fbdir", profile,
 		"+extension", "RANDR",

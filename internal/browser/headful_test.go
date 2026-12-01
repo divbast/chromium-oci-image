@@ -81,6 +81,7 @@ func TestArgvHeadful(t *testing.T) {
 		filepath.Join(dir, "Xvfb"), ":99",
 		"-screen", "0", "1280x720x24",
 		"-nolisten", "tcp",
+		"-nolisten", "local",
 		"-auth", auth,
 		"-fbdir", p,
 		"+extension", "RANDR",
