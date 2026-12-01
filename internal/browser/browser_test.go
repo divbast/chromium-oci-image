@@ -60,8 +60,10 @@ func TestMain(m *testing.M) {
 func fake(t *testing.T, mode string) string {
 	t.Helper()
 	dir := t.TempDir()
-	if err := os.Link(fakeBin, filepath.Join(dir, "chromium")); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{"chromium", "Xvfb"} {
+		if err := os.Link(fakeBin, filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := os.WriteFile(filepath.Join(dir, "mode"), []byte(mode), 0o600); err != nil {
 		t.Fatal(err)
@@ -85,15 +87,35 @@ func launch(t *testing.T, ctx context.Context, dir string, grace time.Duration,
 	o options.Options, s settings.Settings,
 ) (*Browser, error) {
 	t.Helper()
-	l := launcher{bin: filepath.Join(dir, "chromium"), grace: grace, tmp: filepath.Join(dir, "tmp")}
-	if err := os.Mkdir(l.tmp, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	b, err := l.start(ctx, o, s, proxyAddr)
+	b, err := newLauncher(t, dir, grace).start(ctx, o, s, proxyAddr)
 	if b != nil {
 		t.Cleanup(b.Stop)
 	}
 	return b, err
+}
+
+// xkbexecPath is the preload library the tests' launchers name. Nothing
+// loads it: the fake Xvfb records it.
+const xkbexecPath = "/usr/lib/divbast-chromium/xkbcomp-exec.so"
+
+// newLauncher is a launcher for the fakes in dir, with the stop grace
+// given, its profiles in dir/tmp and its displays' files in dir/x.
+func newLauncher(t *testing.T, dir string, grace time.Duration) *launcher {
+	t.Helper()
+	l := &launcher{
+		bin:      filepath.Join(dir, "chromium"),
+		xvfb:     filepath.Join(dir, "Xvfb"),
+		xkbexec:  xkbexecPath,
+		grace:    grace,
+		tmp:      filepath.Join(dir, "tmp"),
+		displays: newDisplays(filepath.Join(dir, "x")),
+	}
+	for _, d := range []string{l.tmp, l.displays.dir} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return l
 }
 
 // record is what the fake recorded of itself.
@@ -106,7 +128,14 @@ type record struct {
 // recorded waits for the fake in dir to record itself, and reads it.
 func recorded(t *testing.T, dir string) record {
 	t.Helper()
-	path := filepath.Join(dir, "record.json")
+	return recordedAs(t, dir, "record.json")
+}
+
+// recordedAs waits for the fake in dir to record itself in name, and
+// reads it.
+func recordedAs(t *testing.T, dir, name string) record {
+	t.Helper()
+	path := filepath.Join(dir, name)
 	deadline := time.Now().Add(waitFor)
 	for time.Now().Before(deadline) {
 		b, err := os.ReadFile(path) //nolint:gosec // G304: a file in the test's own temporary folder
@@ -236,20 +265,6 @@ func TestArgvWithoutOptions(t *testing.T) {
 				t.Errorf("argv has %q", a)
 			}
 		}
-	}
-}
-
-// TestHeadfulNotYet: until headful mode is built, a headful start is
-// refused and starts nothing.
-func TestHeadfulNotYet(t *testing.T) {
-	t.Parallel()
-	dir := fake(t, "port")
-	b, err := launch(t, t.Context(), dir, StopGrace, options.Options{Headful: true}, testSettings())
-	if err == nil || b != nil {
-		t.Fatalf("a headful start gave %v, %v; want an error", b, err)
-	}
-	if _, err := os.Stat(filepath.Join(dir, "record.json")); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("a headful start ran Chromium: %v", err)
 	}
 }
 

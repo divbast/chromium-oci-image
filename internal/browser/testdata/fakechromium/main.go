@@ -13,6 +13,15 @@
 //   - crash: as port, and starts a child that runs until it is killed,
 //     writing the child's PID to child beside it; once the file crash
 //     appears beside it, it exits 1, leaving the child behind
+//
+// Run as Xvfb, by a link of that name, it records itself in
+// record-xvfb.json instead, and acts as the file xvfbmode beside it says,
+// ready when there is none:
+//
+//   - ready: writes its display's number to the -displayfd, as Xvfb does
+//     once clients can connect, then runs until it is killed
+//   - noready: never writes it
+//   - exit: exits 1 at once
 package main
 
 import (
@@ -31,7 +40,40 @@ func main() {
 		time.Sleep(time.Hour)
 		os.Exit(0)
 	}
+	if filepath.Base(os.Args[0]) == "Xvfb" {
+		os.Exit(xvfb())
+	}
 	os.Exit(run())
+}
+
+func xvfb() int {
+	self, err := os.Executable()
+	if err != nil {
+		return 2
+	}
+	dir := filepath.Dir(self)
+	rec, err := json.Marshal(map[string]any{"pid": os.Getpid(), "argv": os.Args, "env": os.Environ()})
+	if err != nil || atomicWrite(filepath.Join(dir, "record-xvfb.json"), rec) != nil {
+		return 2
+	}
+	mode := []byte("ready")
+	if b, err := os.ReadFile(filepath.Join(dir, "xvfbmode")); err == nil {
+		mode = b
+	}
+	switch strings.TrimSpace(string(mode)) {
+	case "exit":
+		return 1
+	case "ready":
+		if len(os.Args) < 2 || os.Args[len(os.Args)-2] != "-displayfd" || os.Args[len(os.Args)-1] != "1" {
+			return 2
+		}
+		if _, err := os.Stdout.WriteString(strings.TrimPrefix(os.Args[1], ":") + "\n"); err != nil {
+			return 2
+		}
+		_ = os.Stdout.Close()
+	}
+	time.Sleep(time.Hour)
+	return 0
 }
 
 func run() int {

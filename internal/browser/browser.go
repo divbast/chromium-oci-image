@@ -2,8 +2,8 @@
 // SPDX-FileCopyrightText: 2026 Aryan Ameri <github@aryan.ameri.coffee>
 
 // Package browser starts one sandboxed Chromium per connection, in a
-// profile of its own under /tmp, and stops it: its whole process group,
-// then its profile.
+// profile of its own under /tmp, headless, or headful on an Xvfb of its
+// own, and stops it: its whole process group, its Xvfb, then its profile.
 //
 // Chromium runs with both of its sandbox layers, always. Its flags are
 // fixed here, beside the few a connection may choose, and its environment
@@ -18,10 +18,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/divbast/chromium-oci-image/internal/options"
@@ -34,9 +34,20 @@ import (
 // measurement.
 const StopGrace = 3 * time.Second
 
-// chromium is Debian's Chromium binary. /usr/bin/chromium is a shell
-// script, and the image has no shell.
-const chromium = "/usr/lib/chromium/chromium"
+// The image's files the launcher runs: Debian's Chromium binary (its
+// /usr/bin/chromium is a shell script, and the image has no shell), Xvfb,
+// and the library preloaded into Xvfb that runs xkbcomp without a shell.
+const (
+	chromium = "/usr/lib/chromium/chromium"
+	xvfb     = "/usr/bin/Xvfb"
+	xkbexec  = "/usr/lib/divbast-chromium/xkbcomp-exec.so"
+)
+
+// xDir is where X servers keep their lock files and sockets.
+const xDir = "/tmp"
+
+// xDisplays are the display numbers this process's Xvfbs use.
+var xDisplays = newDisplays(xDir)
 
 // pollEvery is how often a start looks for Chromium's DevTools port file.
 const pollEvery = 25 * time.Millisecond
@@ -44,44 +55,47 @@ const pollEvery = 25 * time.Millisecond
 // profilePattern names a profile folder, for os.MkdirTemp.
 const profilePattern = "chromium-*"
 
-// errHeadful refuses headful mode, which is not built yet.
-var errHeadful = errors.New("browser: headful mode is not available yet")
-
 // Browser is one running Chromium.
 type Browser struct {
 	// DevToolsURL is the browser's DevTools websocket, on 127.0.0.1.
 	DevToolsURL string
 
+	l       *launcher
 	proc    *supervise.Process
+	xvfb    *supervise.Process // nil when headless
+	display int
 	profile string
-	grace   time.Duration
 	once    sync.Once
 }
 
 // Start starts a Chromium for one connection, with o's choices, under s's
 // start timeout, its traffic going through the egress filter at
-// proxyAddr, and returns once Chromium's DevTools websocket is open. It
-// fails if Chromium ends first, or has not opened it in time; and if ctx
+// proxyAddr, and returns once Chromium's DevTools websocket is open.
+// Headful, it first starts the Xvfb Chromium draws on, and waits until it
+// takes clients. It fails if Chromium or its Xvfb ends first, or the two
+// are not ready within the start timeout; and if ctx
 // ends first, as when the client leaves, with ctx's error. A start that
 // fails leaves no process and no profile behind.
 //
 // ctx bounds the start alone: the Chromium runs until Stop.
 func Start(ctx context.Context, o options.Options, s settings.Settings, proxyAddr string) (*Browser, error) {
-	return launcher{bin: chromium, grace: StopGrace}.start(ctx, o, s, proxyAddr)
+	l := &launcher{bin: chromium, xvfb: xvfb, xkbexec: xkbexec, grace: StopGrace, displays: xDisplays}
+	return l.start(ctx, o, s, proxyAddr)
 }
 
-// launcher is what Start uses that the tests change: the binary, the stop
-// grace and the folder profiles are made in, os.TempDir() when empty.
+// launcher is what Start uses that the tests change: the binaries, the
+// preload library, the stop grace, the folder profiles are made in,
+// os.TempDir() when empty, and the display numbers.
 type launcher struct {
-	bin   string
-	grace time.Duration
-	tmp   string
+	bin, xvfb, xkbexec string
+	grace              time.Duration
+	tmp                string
+	displays           *displays
 }
 
-func (l launcher) start(ctx context.Context, o options.Options, s settings.Settings, proxyAddr string) (*Browser, error) {
-	if o.Headful {
-		return nil, errHeadful
-	}
+func (l *launcher) start(ctx context.Context, o options.Options, s settings.Settings, proxyAddr string) (*Browser, error) {
+	deadline := time.NewTimer(s.StartTimeout)
+	defer deadline.Stop()
 	profile, err := os.MkdirTemp(l.tmp, profilePattern)
 	if err != nil {
 		return nil, fmt.Errorf("browser: %w", err)
@@ -96,15 +110,34 @@ func (l launcher) start(ctx context.Context, o options.Options, s settings.Setti
 		"XDG_CONFIG_HOME=" + filepath.Join(home, ".config"),
 		"XDG_CACHE_HOME=" + filepath.Join(home, ".cache"),
 	}
-	// Chromium's log lines go to the container's log, where the boot
-	// check and the suite read each renderer's sandbox line
-	proc, err := supervise.Start(argv(l.bin, o, profile, proxyAddr), env, os.Stderr, os.Stderr)
+	b := &Browser{l: l, profile: profile}
+	if o.Headful {
+		w, h := o.WindowW, o.WindowH
+		if w == 0 || h == 0 {
+			w, h = defaultScreenW, defaultScreenH
+		}
+		if b.display, err = l.displays.take(); err != nil {
+			removeProfile(profile)
+			return nil, err
+		}
+		var auth string
+		b.xvfb, auth, err = l.startXvfb(ctx, deadline.C, profile, b.display, w, h)
+		if err != nil {
+			l.displays.release(b.display)
+			removeProfile(profile)
+			return nil, err
+		}
+		env = append(env, "DISPLAY=:"+strconv.Itoa(b.display), "XAUTHORITY="+auth)
+	}
+	// Chromium's log lines go to the container's log unchanged, where the
+	// boot check and the suite read each renderer's sandbox line. They
+	// can name the pages Chromium loads
+	b.proc, err = supervise.Start(argv(l.bin, o, profile, proxyAddr), env, os.Stderr, os.Stderr)
 	if err != nil {
-		removeProfile(profile)
+		b.Stop()
 		return nil, fmt.Errorf("browser: Chromium could not be started: %w", err)
 	}
-	b := &Browser{proc: proc, profile: profile, grace: l.grace}
-	url, err := b.waitPort(ctx, s.StartTimeout)
+	url, err := b.waitPort(ctx, deadline.C, s.StartTimeout)
 	if err != nil {
 		b.Stop()
 		return nil, err
@@ -118,7 +151,6 @@ func (l launcher) start(ctx context.Context, o options.Options, s settings.Setti
 func argv(bin string, o options.Options, profile, proxyAddr string) []string {
 	a := []string{
 		bin,
-		"--headless",
 		"--disable-gpu",
 		"--disable-dev-shm-usage",
 		"--disable-crash-reporter",
@@ -132,6 +164,9 @@ func argv(bin string, o options.Options, profile, proxyAddr string) []string {
 		// Chromium sends loopback's traffic past its proxy unless told
 		// not to: this sends it to the egress filter too, which refuses it
 		"--proxy-bypass-list=<-loopback>",
+	}
+	if !o.Headful {
+		a = slices.Insert(a, 1, "--headless")
 	}
 	if o.WindowW > 0 && o.WindowH > 0 {
 		a = append(a, "--window-size="+strconv.Itoa(o.WindowW)+","+strconv.Itoa(o.WindowH))
@@ -147,9 +182,7 @@ func argv(bin string, o options.Options, profile, proxyAddr string) []string {
 
 // waitPort waits for Chromium to write DevToolsActivePort into its
 // profile, and returns the websocket URL it names.
-func (b *Browser) waitPort(ctx context.Context, timeout time.Duration) (string, error) {
-	deadline := time.NewTimer(timeout)
-	defer deadline.Stop()
+func (b *Browser) waitPort(ctx context.Context, deadline <-chan time.Time, timeout time.Duration) (string, error) {
 	tick := time.NewTicker(pollEvery)
 	defer tick.Stop()
 	path := filepath.Join(b.profile, "DevToolsActivePort")
@@ -165,7 +198,7 @@ func (b *Browser) waitPort(ctx context.Context, timeout time.Duration) (string, 
 				return url, nil
 			}
 			return "", errors.New("browser: Chromium ended before it opened its DevTools port")
-		case <-deadline.C:
+		case <-deadline:
 			return "", fmt.Errorf("browser: Chromium did not open its DevTools port within %s", timeout)
 		case <-ctx.Done():
 			return "", fmt.Errorf("browser: the start was given up: %w", ctx.Err())
@@ -197,19 +230,18 @@ func readPort(path string) (string, bool) {
 func (b *Browser) Done() <-chan struct{} { return b.proc.Done() }
 
 // Stop sends SIGTERM to Chromium's process group, SIGKILL once StopGrace
-// has passed, waits for Chromium to be collected, and removes its
-// profile. It returns once all of that is done; a second Stop does
+// has passed, and waits for Chromium to be collected; then does the same
+// to its Xvfb, if it has one, and gives its display back; then removes
+// its profile. It returns once all of that is done; a second Stop does
 // nothing more.
 func (b *Browser) Stop() {
 	b.once.Do(func() {
-		b.proc.Signal(syscall.SIGTERM)
-		grace := time.NewTimer(b.grace)
-		defer grace.Stop()
-		select {
-		case <-b.proc.Done():
-		case <-grace.C:
-			b.proc.Signal(syscall.SIGKILL)
-			<-b.proc.Done()
+		if b.proc != nil {
+			b.l.stop(b.proc)
+		}
+		if b.xvfb != nil {
+			b.l.stop(b.xvfb)
+			b.l.displays.release(b.display)
 		}
 		removeProfile(b.profile)
 	})
