@@ -126,15 +126,19 @@ func secondsSetting(env func(string) string, name string, def time.Duration, zer
 	if v == "" {
 		return def, nil
 	}
+	least := "more than 0"
+	if zeroOK {
+		least = "0 or more"
+	}
 	f, err := strconv.ParseFloat(v, 64)
 	// 1 hour is far past any sensible wait, and keeps the product in range
 	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) || f < 0 || f > 3600 {
-		return 0, fmt.Errorf("%s must be a number of seconds, more than 0 and at most 3600", name)
+		return 0, fmt.Errorf("%s must be a number of seconds, %s and at most 3600", name, least)
 	}
 	// A value too small for a nanosecond rounds to 0, and is judged as 0
 	d := time.Duration(f * float64(time.Second))
 	if d <= 0 && !zeroOK {
-		return 0, fmt.Errorf("%s must be a number of seconds, more than 0 and at most 3600", name)
+		return 0, fmt.Errorf("%s must be a number of seconds, %s and at most 3600", name, least)
 	}
 	return d, nil
 }

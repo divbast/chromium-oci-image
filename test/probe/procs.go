@@ -136,14 +136,15 @@ func xvfbs() []proc {
 	return slices.DeleteFunc(procs(), func(p proc) bool { return len(p.argv) == 0 || p.argv[0] != xvfbBin })
 }
 
-// checkSandbox records that at least least renderers run and, for each,
-// both of Chromium's sandbox layers. A renderer that ends while it is
-// read, as Chromium ends spare ones, is left out, and does not count. The namespace sandbox: the renderer is in a PID namespace of its
-// own, under the container's, so /proc/<pid>/status's NSpid names it
-// twice or more; and in a user namespace of its own, so its uid_map, read
-// from the container's, is not PID 1's. The seccomp-bpf sandbox: the
-// container's profile already filters every process, PID 1 included, so
-// a renderer is in seccomp mode 2 with more filters than PID 1 has.
+// checkSandbox records that no fewer than least renderers run and, for
+// each, both of Chromium's sandbox layers. A renderer that ends while it
+// is read, as Chromium ends spare ones, is left out, and does not count.
+// The namespace sandbox: the renderer is in a PID namespace of its own,
+// under the container's, so /proc/<pid>/status's NSpid names it twice or
+// more; and in a user namespace of its own, so its uid_map, read from the
+// container's, is not PID 1's. The seccomp-bpf sandbox: the container's
+// profile already filters every process, PID 1 included, so a renderer
+// is in seccomp mode 2 with more filters than PID 1 has.
 func checkSandbox(out *probekit.Output, least int) {
 	baseFilters, _ := statusField(1, "Seccomp_filters")
 	base, err := strconv.Atoi(baseFilters)

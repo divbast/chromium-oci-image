@@ -190,13 +190,13 @@ func TestLoadBadSeconds(t *testing.T) {
 	t.Parallel()
 	for _, v := range []string{"NaN", "nan", "Inf", "+Inf", "-inf", "Infinity", "1e-12", "1e400", "3601", "-1", "x"} {
 		_, err := Load(envOf(map[string]string{"CHROMIUM_TOKEN": goodToken, "CHROME_START_TIMEOUT": v}))
-		if err == nil || !strings.Contains(err.Error(), "CHROME_START_TIMEOUT") {
+		if err == nil || !strings.Contains(err.Error(), "CHROME_START_TIMEOUT must be a number of seconds, more than 0 and at most 3600") {
 			t.Errorf("CHROME_START_TIMEOUT=%q: error = %v", v, err)
 		}
 	}
 	for _, v := range []string{"NaN", "nan", "Inf", "-inf", "1e400", "3601", "-1", "x"} {
 		_, err := Load(envOf(map[string]string{"CHROMIUM_TOKEN": goodToken, "CONNECTION_QUEUE_TIMEOUT": v}))
-		if err == nil || !strings.Contains(err.Error(), "CONNECTION_QUEUE_TIMEOUT") {
+		if err == nil || !strings.Contains(err.Error(), "CONNECTION_QUEUE_TIMEOUT must be a number of seconds, 0 or more and at most 3600") {
 			t.Errorf("CONNECTION_QUEUE_TIMEOUT=%q: error = %v", v, err)
 		}
 	}
