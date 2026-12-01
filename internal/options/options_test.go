@@ -107,6 +107,8 @@ func TestParseBadValues(t *testing.T) {
 		{"timeout", "3600001"},
 		{"timeout", "1.5"},
 		{"timeout", "soon"},
+		{"timeout", "18446744073711"},
+		{"timeout", "9223372036854775807"},
 		{"timeout", ""},
 		{"--proxy-server", "ftp://h:21"},
 		{"--proxy-server", "http://u:p@h:3128"},
@@ -168,6 +170,8 @@ func TestParseProxyNormalised(t *testing.T) {
 		"http://h:3128/path/x":               "http://h:3128",
 		"http://h:3128?x=1":                  "http://h:3128",
 		"http://h:3128/p?x=1&--no-sandbox=1": "http://h:3128",
+		"http://h:":                          "http://h",
+		"socks5://[::1]/":                    "socks5://[::1]",
 		"https://h/#frag":                    "https://h",
 		"socks5://[::1]:1080/":               "socks5://[::1]:1080",
 	} {
@@ -190,6 +194,33 @@ func TestParseProxyUserinfo(t *testing.T) {
 			strings.Contains(err.Error(), "SECRETPW") || strings.Contains(err.Error(), "user:") {
 			t.Errorf("proxy %q: error = %v", in, err)
 		}
+	}
+}
+
+// TestParseTokenInName is the token where an option name belongs: refused,
+// and no part of the token, 8 characters or more, is in the error.
+func TestParseTokenInName(t *testing.T) {
+	t.Parallel()
+	s := settings.Settings{Token: token}
+	for _, key := range []string{token, "token=" + token, "x" + token[5:20] + "y", token[10:18], "--" + token + "=1"} {
+		for _, q := range []url.Values{{key: {""}}, {key: {"a", "b"}}} {
+			_, err := Parse(q, s)
+			if err == nil {
+				t.Errorf("key %q accepted", key)
+				continue
+			}
+			for i := 0; i+8 <= len(token); i++ {
+				if strings.Contains(err.Error(), token[i:i+8]) {
+					t.Errorf("key %q: error %q holds part of the token", key, err)
+					break
+				}
+			}
+		}
+	}
+	// A name that has nothing of the token in it is still named
+	_, err := Parse(url.Values{"foo": {"1"}}, s)
+	if err == nil || !strings.Contains(err.Error(), "foo") {
+		t.Errorf("error = %v, want one naming foo", err)
 	}
 }
 

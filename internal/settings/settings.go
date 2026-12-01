@@ -9,6 +9,7 @@ package settings
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -127,10 +128,15 @@ func secondsSetting(env func(string) string, name string, def time.Duration, zer
 	}
 	f, err := strconv.ParseFloat(v, 64)
 	// 1 hour is far past any sensible wait, and keeps the product in range
-	if err != nil || f < 0 || f > 3600 || (f == 0 && !zeroOK) {
+	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) || f < 0 || f > 3600 {
 		return 0, fmt.Errorf("%s must be a number of seconds, more than 0 and at most 3600", name)
 	}
-	return time.Duration(f * float64(time.Second)), nil
+	// A value too small for a nanosecond rounds to 0, and is judged as 0
+	d := time.Duration(f * float64(time.Second))
+	if d <= 0 && !zeroOK {
+		return 0, fmt.Errorf("%s must be a number of seconds, more than 0 and at most 3600", name)
+	}
+	return d, nil
 }
 
 // strToBool reads a boolean as Python's strtobool does, which is what

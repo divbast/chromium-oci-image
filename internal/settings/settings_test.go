@@ -183,3 +183,31 @@ func TestBoolSpellings(t *testing.T) {
 		}
 	}
 }
+
+// TestLoadBadSeconds is a duration that is not a real number of seconds,
+// or that rounds to nothing.
+func TestLoadBadSeconds(t *testing.T) {
+	t.Parallel()
+	for _, v := range []string{"NaN", "nan", "Inf", "+Inf", "-inf", "Infinity", "1e-12", "1e400", "3601", "-1", "x"} {
+		_, err := Load(envOf(map[string]string{"CHROMIUM_TOKEN": goodToken, "CHROME_START_TIMEOUT": v}))
+		if err == nil || !strings.Contains(err.Error(), "CHROME_START_TIMEOUT") {
+			t.Errorf("CHROME_START_TIMEOUT=%q: error = %v", v, err)
+		}
+	}
+	for _, v := range []string{"NaN", "nan", "Inf", "-inf", "1e400", "3601", "-1", "x"} {
+		_, err := Load(envOf(map[string]string{"CHROMIUM_TOKEN": goodToken, "CONNECTION_QUEUE_TIMEOUT": v}))
+		if err == nil || !strings.Contains(err.Error(), "CONNECTION_QUEUE_TIMEOUT") {
+			t.Errorf("CONNECTION_QUEUE_TIMEOUT=%q: error = %v", v, err)
+		}
+	}
+	for _, v := range []string{"0", "1e-12"} {
+		got, err := Load(envOf(map[string]string{"CHROMIUM_TOKEN": goodToken, "CONNECTION_QUEUE_TIMEOUT": v}))
+		if err != nil || got.QueueTimeout != 0 {
+			t.Errorf("CONNECTION_QUEUE_TIMEOUT=%q = %v, %v; want 0", v, got.QueueTimeout, err)
+		}
+	}
+	got, err := Load(envOf(map[string]string{"CHROMIUM_TOKEN": goodToken, "CHROME_START_TIMEOUT": "0.5"}))
+	if err != nil || got.StartTimeout != 500*time.Millisecond {
+		t.Errorf("CHROME_START_TIMEOUT=0.5 = %v, %v", got.StartTimeout, err)
+	}
+}

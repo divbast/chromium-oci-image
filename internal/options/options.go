@@ -50,7 +50,7 @@ func Parse(q url.Values, s settings.Settings) (Options, error) {
 	o := Options{WindowW: s.ScreenW, WindowH: s.ScreenH, Headful: s.Headful}
 	for key, values := range q {
 		if len(values) != 1 {
-			return Options{}, fmt.Errorf("the option %s is given more than once", name(key))
+			return Options{}, fmt.Errorf("an option %s is given more than once", name(key, s.Token))
 		}
 		v := values[0]
 		var err error
@@ -72,23 +72,44 @@ func Parse(q url.Values, s settings.Settings) (Options, error) {
 		case "headful":
 			o.Headful = o.Headful || settings.IsTrue(v)
 		default:
-			return Options{}, fmt.Errorf("the option %s is not allowed", name(key))
+			return Options{}, fmt.Errorf("an option %s is not allowed", name(key, s.Token))
 		}
 		if err != nil {
-			return Options{}, fmt.Errorf("the option %s is not valid: %w", name(key), err)
+			return Options{}, fmt.Errorf("the option %s is not valid: %w", name(key, s.Token), err)
 		}
 	}
 	return o, nil
 }
 
 // name quotes an option's name for an error, cut short so that a long one
-// does not fill a log line.
-func name(key string) string {
+// does not fill a log line. A name that holds the token, or a run of 8 or
+// more of its characters, is left out, since a client may put the token
+// where a name belongs.
+func name(key, token string) string {
+	if holdsToken(key, token) {
+		return "that holds the token"
+	}
 	const most = 40
 	if len(key) > most {
 		key = strings.ToValidUTF8(key[:most], "") + "..."
 	}
 	return strconv.Quote(key)
+}
+
+// holdsToken reports whether key holds token, or 8 or more of its
+// characters in a row.
+func holdsToken(key, token string) bool {
+	const run = 8
+	t := []rune(token)
+	if len(t) < run {
+		return token != "" && strings.Contains(key, token)
+	}
+	for i := 0; i+run <= len(t); i++ {
+		if strings.Contains(key, string(t[i:i+run])) {
+			return true
+		}
+	}
+	return false
 }
 
 func windowSize(v string) (w, h int, err error) {
@@ -114,11 +135,11 @@ func userAgent(v string) (string, error) {
 
 func timeout(v string) (time.Duration, error) {
 	ms, err := strconv.Atoi(v)
-	d := time.Duration(ms) * time.Millisecond
-	if err != nil || d < time.Millisecond || d > maxTimeout {
+	// Checked before the multiplication, which a huge value would overflow
+	if err != nil || ms < 1 || ms > int(maxTimeout/time.Millisecond) {
 		return 0, errors.New("it must be a whole number of milliseconds, from 1 to 3600000")
 	}
-	return d, nil
+	return time.Duration(ms) * time.Millisecond, nil
 }
 
 // proxy reads a proxy URL and keeps its scheme, host and port: whatever
@@ -138,7 +159,14 @@ func proxy(v string) (*url.URL, error) {
 			return nil, errors.New("its port must be from 1 to 65535")
 		}
 	}
-	return &url.URL{Scheme: u.Scheme, Host: u.Host}, nil
+	host := u.Hostname()
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	if p := u.Port(); p != "" {
+		host += ":" + p
+	}
+	return &url.URL{Scheme: u.Scheme, Host: host}, nil
 }
 
 // TokenOK reports whether q holds exactly one token= and it equals want.
