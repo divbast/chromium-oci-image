@@ -314,7 +314,7 @@ func TestCreateContextProxyRewritten(t *testing.T) {
 	// The client's bypass list reaches the filter, which decides by it
 	b := s.filters.bypass(t, 0)
 	for host, want := range map[string]bool{"printer.lan": true, "example.com": false, "localhost": false} {
-		if got := b.Matches(host, 443); got != want {
+		if got := b.Matches(host, 443, true); got != want {
 			t.Errorf("the filter's bypass list: Matches(%q) = %v, want %v", host, got, want)
 		}
 	}
@@ -332,7 +332,7 @@ func TestCreateContextNoBypassList(t *testing.T) {
 		t.Fatalf("the browser was sent %s", f.data)
 	}
 	b := s.filters.bypass(t, 0)
-	if !b.Matches("localhost", 80) || b.Matches("example.com", 80) {
+	if !b.Matches("localhost", 80, false) || b.Matches("example.com", 80, false) {
 		t.Fatal("the filter's bypass list is not Chromium's implicit rules")
 	}
 }
@@ -340,7 +340,7 @@ func TestCreateContextNoBypassList(t *testing.T) {
 func TestCreateContextBadBypassRefused(t *testing.T) {
 	t.Parallel()
 	for name, list := range map[string]string{
-		"a scheme":             "<-loopback>,http://a.example",
+		"a ws:// scheme":       "<-loopback>,ws://a.example",
 		"the ? wildcard":       "a?.example",
 		"a short IPv4 address": "127.1",
 		"a bracketed range":    "[fefe::]/40",

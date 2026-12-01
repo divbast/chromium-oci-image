@@ -189,7 +189,7 @@ func (f *Filter) serve(ctx context.Context, c net.Conn) {
 	}
 	plain := req.Method != http.MethodConnect
 	// viaHTTP is a request that goes to an HTTP or HTTPS upstream proxy
-	viaHTTP := f.upstream != nil && f.upstream.Scheme != "socks5" && !f.bypassed(host, port)
+	viaHTTP := f.upstream != nil && f.upstream.Scheme != "socks5" && !f.bypassed(host, port, !plain)
 	octx, cancel := context.WithTimeout(ctx, openTimeout)
 	up, status := f.open(octx, host, port, plain)
 	cancel()
@@ -247,9 +247,9 @@ func (f *Filter) serve(ctx context.Context, c net.Conn) {
 }
 
 // bypassed reports whether a target goes direct, by the bypass list,
-// although there is an upstream proxy.
-func (f *Filter) bypassed(host string, port uint16) bool {
-	return f.upstream != nil && f.Bypass != nil && f.Bypass.Matches(host, port)
+// although there is an upstream proxy. tunnel is a CONNECT.
+func (f *Filter) bypassed(host string, port uint16, tunnel bool) bool {
+	return f.upstream != nil && f.Bypass != nil && f.Bypass.Matches(host, port, tunnel)
 }
 
 // target reads the host and port a request is for. Anything but CONNECT
@@ -309,7 +309,7 @@ func hostPort(h, p string) (host string, port uint16, why string) {
 // one. It returns the connection, or the status to answer the client
 // with.
 func (f *Filter) open(ctx context.Context, host string, port uint16, plain bool) (c net.Conn, status int) {
-	if f.upstream == nil || f.bypassed(host, port) {
+	if f.upstream == nil || f.bypassed(host, port, !plain) {
 		return f.dialChecked(ctx, host, port, false)
 	}
 	// With a chosen proxy, where its clients may go is the proxy's to

@@ -28,16 +28,19 @@ import (
 //   - .example.com, which is *.example.com;
 //   - an IP address, IPv4 dotted or IPv6 in brackets, compared as an
 //     address;
-//   - any of those with :port;
+//   - any of those with :port, and with http:// before it, for a plain
+//     http:// request alone, or https:// before it, for a tunnel alone:
+//     a CONNECT, which Chromium sends for https and wss;
 //   - an address range, ip/bits, IPv6 not in brackets, which matches an
 //     IP address target alone, never a name;
 //   - <local>, a host with no dot that is no IP address;
 //   - <-loopback>, which takes away the implicit rules.
 //
-// It refuses a rule with a scheme, since a CONNECT does not say whether
-// it carries https or wss; the ? wildcard and \ escapes; and an IPv4
-// address in any form but four plain decimal numbers, which Chromium
-// would read as an address and this as a name.
+// It refuses any other scheme, ws:// and wss:// among them, since a
+// CONNECT does not say which it carries, and a scheme on a range; the ?
+// wildcard and \ escapes; and an IPv4 address in any form but four plain
+// decimal numbers, which Chromium would read as an address and this as a
+// name.
 type Bypass struct {
 	rules []bypassRule
 }
@@ -53,6 +56,22 @@ type bypassTarget struct {
 	host string     // lower case; an IPv6 address in brackets
 	ip   netip.Addr // the host's address, when it is one
 	port uint16
+	// tunnel is a CONNECT, which Chromium sends for https and wss, and
+	// not a plain http:// request
+	tunnel bool
+}
+
+// schemeMatches reports whether a rule's scheme, "" for any, holds for
+// t: http:// for a plain request, https:// for a tunnel.
+func schemeMatches(scheme string, t bypassTarget) bool {
+	switch scheme {
+	case "http":
+		return !t.tunnel
+	case "https":
+		return t.tunnel
+	default:
+		return true
+	}
 }
 
 // ParseBypass reads a bypass list: rules separated by commas or
@@ -86,10 +105,17 @@ func parseBypassRule(raw string) (bypassRule, error) {
 	case "<-loopback>":
 		return subtractImplicitRule{}, nil
 	}
-	if strings.Contains(raw, "://") {
-		return nil, ruleError("names a scheme; a rule here applies to every scheme, so give it without one")
+	var scheme string
+	if before, after, found := strings.Cut(raw, "://"); found {
+		scheme, raw = strings.ToLower(before), after
+		if scheme != "http" && scheme != "https" {
+			return nil, ruleError("names a scheme other than http:// or https://: the filter cannot tell such requests apart")
+		}
 	}
 	if strings.Contains(raw, "/") {
+		if scheme != "" {
+			return nil, ruleError("gives an address range a scheme, which is not supported: give the range alone")
+		}
 		p, err := netip.ParsePrefix(raw)
 		if err != nil {
 			return nil, ruleError("is not an address range: give an IPv4 or IPv6 address, not in brackets, then / and the prefix length")
@@ -99,7 +125,7 @@ func parseBypassRule(raw string) (bypassRule, error) {
 	if host, port, ok := ipAndPort(raw); ok {
 		ip, err := netip.ParseAddr(host)
 		if err == nil && ip.Zone() == "" {
-			return ipRule{ip, port}, nil
+			return ipRule{scheme, ip, port}, nil
 		}
 	}
 	host, port := raw, -1
@@ -128,7 +154,7 @@ func parseBypassRule(raw string) (bypassRule, error) {
 	if strings.HasPrefix(host, ".") {
 		host = "*" + host
 	}
-	return patternRule{host, port}, nil
+	return patternRule{scheme, host, port}, nil
 }
 
 // ipAndPort splits an IP address rule with an optional port: an IPv6
@@ -186,9 +212,10 @@ func endsInNumber(host string) bool {
 }
 
 // Matches reports whether a target goes direct: host as a request names
-// it, a name, or an IP address without brackets, and port.
-func (b *Bypass) Matches(host string, port uint16) bool {
-	t := bypassTarget{host: strings.ToLower(host), port: port}
+// it, a name, or an IP address without brackets, port, and whether the
+// request is a tunnel (CONNECT), or a plain http:// request.
+func (b *Bypass) Matches(host string, port uint16, tunnel bool) bool {
+	t := bypassTarget{host: strings.ToLower(host), port: port, tunnel: tunnel}
 	if ip, err := netip.ParseAddr(host); err == nil {
 		t.ip = ip
 		if ip.Is6() {
@@ -220,12 +247,13 @@ func implicit(t bypassTarget) bool {
 // patternRule is a host name pattern, with * matching any run of
 // characters, and a port, or -1 for any.
 type patternRule struct {
+	scheme  string
 	pattern string
 	port    int
 }
 
 func (r patternRule) match(t bypassTarget) (applies, bypass bool) {
-	if r.port >= 0 && r.port != int(t.port) {
+	if !schemeMatches(r.scheme, t) || (r.port >= 0 && r.port != int(t.port)) {
 		return false, false
 	}
 	m := globMatch(r.pattern, t.host)
@@ -259,14 +287,18 @@ func globMatch(pattern, s string) bool {
 	return p == len(pattern)
 }
 
-// ipRule is one IP address, and a port, or -1 for any.
+// ipRule is one IP address, which an IPv4 address matches in its
+// IPv4-mapped IPv6 form too, and the other way round, and a port, or -1
+// for any.
 type ipRule struct {
-	ip   netip.Addr
-	port int
+	scheme string
+	ip     netip.Addr
+	port   int
 }
 
 func (r ipRule) match(t bypassTarget) (applies, bypass bool) {
-	m := t.ip.IsValid() && t.ip == r.ip && (r.port < 0 || r.port == int(t.port))
+	m := t.ip.IsValid() && t.ip.Unmap() == r.ip.Unmap() && schemeMatches(r.scheme, t) &&
+		(r.port < 0 || r.port == int(t.port))
 	return m, m
 }
 

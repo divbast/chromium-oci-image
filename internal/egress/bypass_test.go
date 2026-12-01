@@ -15,9 +15,13 @@ import (
 func TestParseBypassRefuses(t *testing.T) {
 	t.Parallel()
 	for _, list := range []string{
-		"http://a.example",
-		"https://.a.example:443",
 		"://a.example",
+		"ws://a.example",
+		"wss://a.example",
+		"ftp://a.example",
+		"socks5://a.example",
+		"http://10.0.0.0/8",
+		"http://<local>",
 		"a?.example",
 		`a\*.example`,
 		"[fefe::]/40",
@@ -136,10 +140,76 @@ func TestBypassMatches(t *testing.T) {
 			t.Errorf("ParseBypass(%q) = %v", list, err)
 			continue
 		}
+		// A rule with no scheme decides alike for a tunnel and a plain
+		// request
 		for tg, w := range want {
-			if got := b.Matches(tg.host, tg.port); got != w {
-				t.Errorf("ParseBypass(%q).Matches(%q, %d) = %v, want %v", list, tg.host, tg.port, got, w)
+			for _, tunnel := range []bool{false, true} {
+				if got := b.Matches(tg.host, tg.port, tunnel); got != w {
+					t.Errorf("ParseBypass(%q).Matches(%q, %d, %v) = %v, want %v", list, tg.host, tg.port, tunnel, got, w)
+				}
 			}
+		}
+	}
+}
+
+// TestBypassSchemes holds a rule's scheme to the kind of request: http://
+// to a plain request alone, https:// to a tunnel alone, which is how
+// Chromium sends https and wss through an HTTP proxy.
+func TestBypassSchemes(t *testing.T) {
+	t.Parallel()
+	type target struct {
+		host   string
+		port   uint16
+		tunnel bool
+	}
+	for list, want := range map[string]map[target]bool{
+		"http://a.example": {
+			{"a.example", 80, false}: true, {"a.example", 443, true}: false, {"a.example", 80, true}: false,
+		},
+		"https://a.example": {
+			{"a.example", 443, true}: true, {"a.example", 80, false}: false,
+		},
+		"HTTPS://.b.example:8443": {
+			{"x.b.example", 8443, true}: true, {"x.b.example", 8443, false}: false, {"x.b.example", 443, true}: false,
+		},
+		"http://203.0.113.1": {
+			{"203.0.113.1", 80, false}: true, {"203.0.113.1", 443, true}: false,
+		},
+		"https://[2001:db8::1]:99": {
+			{"2001:db8::1", 99, true}: true, {"2001:db8::1", 99, false}: false,
+		},
+		// Later rules win across schemes too
+		"a.example;<-loopback>,http://localhost": {
+			{"localhost", 80, false}: true, {"localhost", 443, true}: false, {"a.example", 443, true}: true,
+		},
+	} {
+		b, err := ParseBypass(list)
+		if err != nil {
+			t.Errorf("ParseBypass(%q) = %v", list, err)
+			continue
+		}
+		for tg, w := range want {
+			if got := b.Matches(tg.host, tg.port, tg.tunnel); got != w {
+				t.Errorf("ParseBypass(%q).Matches(%q, %d, %v) = %v, want %v", list, tg.host, tg.port, tg.tunnel, got, w)
+			}
+		}
+	}
+}
+
+// TestBypassMappedAddresses holds an IP address rule to an IPv4 address
+// in either form, as a range rule is.
+func TestBypassMappedAddresses(t *testing.T) {
+	t.Parallel()
+	for list, host := range map[string]string{
+		"203.0.113.1":          "::ffff:203.0.113.1",
+		"[::ffff:203.0.113.1]": "203.0.113.1",
+	} {
+		b, err := ParseBypass(list)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !b.Matches(host, 443, true) {
+			t.Errorf("ParseBypass(%q).Matches(%q) = false, want true", list, host)
 		}
 	}
 }
@@ -221,6 +291,41 @@ func TestBypassHostGoesDirect(t *testing.T) {
 	if got := l.all(); len(got) != 0 {
 		t.Errorf("logged %q", got)
 	}
+}
+
+// TestBypassSchemeRules sends a host direct for the one kind of request
+// its rule's scheme names, and through the proxy for the other.
+func TestBypassSchemeRules(t *testing.T) {
+	t.Parallel()
+	t.Run("http", func(t *testing.T) {
+		t.Parallel()
+		addr, p, _, _ := bypassFilter(t, false, "<-loopback>,http://direct.example")
+		if status, body := plainGet(t, addr, "http://direct.example/x", ""); status != http.StatusOK || !strings.HasPrefix(body, "target=/x ") {
+			t.Errorf("plain GET answered %d %q, want it direct", status, body)
+		}
+		if _, _, status := connect(t, addr, "direct.example:443"); status != http.StatusOK {
+			t.Errorf("CONNECT answered %d, want 200", status)
+		}
+		if got := p.asked(); !slices.Equal(got, []string{"CONNECT direct.example:443"}) {
+			t.Errorf("the proxy was asked for %q, want the CONNECT alone", got)
+		}
+	})
+	t.Run("https", func(t *testing.T) {
+		t.Parallel()
+		addr, p, d, _ := bypassFilter(t, false, "<-loopback>,https://direct.example")
+		if _, _, status := connect(t, addr, "direct.example:443"); status != http.StatusOK {
+			t.Errorf("CONNECT answered %d, want 200", status)
+		}
+		if status, _ := plainGet(t, addr, "http://direct.example/x", ""); status != http.StatusOK {
+			t.Errorf("plain GET answered %d, want 200", status)
+		}
+		if got := p.asked(); !slices.Equal(got, []string{"GET http://direct.example/x"}) {
+			t.Errorf("the proxy was asked for %q, want the plain GET alone", got)
+		}
+		if got := d.addresses(); !slices.Contains(got, otherPublicIP+":443") {
+			t.Errorf("dialed %q, want the CONNECT direct", got)
+		}
+	})
 }
 
 // TestBypassPrivateRefused is a bypass host at a private address: refused
