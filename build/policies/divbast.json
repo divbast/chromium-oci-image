@@ -1,0 +1,12 @@
+{
+  "URLBlocklist": [
+    "chrome://*",
+    "chrome-untrusted://*",
+    "chrome-search://*",
+    "chrome-extension://*",
+    "devtools://*",
+    "file://*",
+    "view-source:*"
+  ],
+  "URLAllowlist": ["about:blank"]
+}

@@ -550,6 +550,21 @@ So Chromium's lists that its component updates would refresh, such as its
 list of revoked certificates, are as fresh as the Chromium in the image,
 and move only when the image does.
 
+### Chromium's own pages are blocked
+
+Chromium has pages of its own, such as `chrome://inspect` and
+`chrome://version`, and can show the container's files, as
+`file:///proc/1/status`. None of them is a page a website check needs,
+and some show what runs in the container or let a client reach further
+into the browser. So the image ships a Chromium policy,
+`/etc/chromium/policies/managed/divbast.json`, that blocks them:
+`chrome://`, `chrome-untrusted://`, `chrome-search://`,
+`chrome-extension://`, `devtools://`, `file://` and `view-source:`
+addresses. A client that opens one, or a page that sends itself to one,
+gets Chromium's "This page is blocked" page instead, with nothing of
+what was asked for. `about:blank` and pages on the network load as
+before, and so do screenshots and printing to PDF.
+
 ### Logs
 
 The launcher writes one line for each connection refused or closed, and

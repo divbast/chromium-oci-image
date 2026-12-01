@@ -248,6 +248,12 @@ FROM runtime
 # /var/lib/dpkg/status.d.
 COPY --from=libcheck /out /
 COPY --from=launcher /out/divbast-chromium /usr/local/bin/divbast-chromium
+# Chromium's managed policy, from the path Debian's Chromium reads: its
+# URLBlocklist refuses Chromium's own pages, chrome:// and the rest, the
+# DevTools front end and the container's files, so no client and no page
+# can open them; about:blank, and pages on the network, still load. It
+# is added here, after prune, which never sees it.
+COPY build/policies/divbast.json /etc/chromium/policies/managed/divbast.json
 
 LABEL org.opencontainers.image.source="https://github.com/divbast/chromium-oci-image" \
     org.opencontainers.image.url="https://github.com/divbast/chromium-oci-image" \

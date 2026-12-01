@@ -569,3 +569,17 @@ func (p *page) Screenshot(ctx context.Context) (png []byte, height float64, err 
 	}
 	return s.Data, h, nil
 }
+
+// PDF prints the page to PDF, as Page.printToPDF does for a client's
+// print, and returns the document.
+func (p *page) PDF(ctx context.Context) ([]byte, error) {
+	res, err := p.c.Call(ctx, p.Session, "Page.printToPDF", map[string]any{"printBackground": true})
+	if err != nil {
+		return nil, err
+	}
+	var r struct{ Data []byte }
+	if err := json.Unmarshal(res, &r); err != nil {
+		return nil, err
+	}
+	return r.Data, nil
+}

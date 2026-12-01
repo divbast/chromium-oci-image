@@ -79,6 +79,10 @@ const (
 //	                    with user U and password P, as Playwright's and
 //	                    pyppeteer's authenticate do, over Fetch
 //	logins:more         at least one login was asked for and given
+//	pdf                 the page prints to a PDF
+//	blocked:URL         URL is refused by Chromium's policy, whether
+//	                    Page.navigate or the page's own script goes
+//	                    there: no page of it loads
 //	hold:F              make /tmp/F.held, then hold the connection open
 //	                    until /tmp/F exists, and see it still answers
 //
@@ -137,7 +141,7 @@ type sessionRun struct {
 func (s *sessionRun) run(ctx context.Context, name, value string) bool {
 	out := s.out
 	switch name {
-	case "goto", "title", "shot", "crash", "hold", "login":
+	case "goto", "title", "shot", "crash", "hold", "login", "blocked", "pdf":
 		if s.p == nil {
 			out.Record(false, "step "+name, "an open page", "no page: open one first")
 			return false
@@ -210,6 +214,12 @@ func (s *sessionRun) run(ctx context.Context, name, value string) bool {
 			return false
 		}
 		s.logins = given
+	case "blocked":
+		s.blocked(ctx, value)
+	case "pdf":
+		data, err := s.p.PDF(ctx)
+		out.Record(err == nil && bytes.HasPrefix(data, []byte("%PDF-")), "the page prints to a PDF", "a PDF",
+			fmt.Sprintf("%d bytes, %v", len(data), err))
 	case "logins":
 		n := int64(0)
 		if s.logins != nil {
@@ -268,6 +278,48 @@ func (s *sessionRun) run(ctx context.Context, name, value string) bool {
 		return false
 	}
 	return true
+}
+
+// blockedError is the error Chromium gives a navigation its policy's
+// URLBlocklist refuses.
+const blockedError = "net::ERR_BLOCKED_BY_ADMINISTRATOR"
+
+// blockedPage is how the error page Chromium shows in its place starts.
+const blockedPage = "This page is blocked"
+
+// blocked has Page.navigate go to target, and records that Chromium
+// refuses it with blockedError and shows its own error page, not the
+// target; then goes back to where the page was, has the page's script
+// set location.href to target, and records that the page never reaches
+// it.
+func (s *sessionRun) blocked(ctx context.Context, target string) {
+	out := s.out
+	start, err := s.p.EvalString(ctx, "location.href")
+	if err != nil {
+		out.Record(false, "the page's address reads", "an address", err.Error())
+		return
+	}
+	errText, err := s.p.Goto(ctx, target)
+	out.Record(err == nil && errText == blockedError, "Page.navigate to "+target+" is refused by policy",
+		blockedError, fmt.Sprintf("%q, %v", errText, err))
+	at, err := s.p.EvalString(ctx, "location.href")
+	out.Record(err == nil && at != target, "the page is not "+target, "another address", fmt.Sprintf("%q, %v", at, err))
+	text, err := s.p.EvalString(ctx, "document.documentElement.innerText")
+	out.Record(err == nil && strings.HasPrefix(text, blockedPage), "the page shows Chromium's blocked-page error, and nothing of "+target,
+		blockedPage, fmt.Sprintf("%.200q, %v", text, err))
+
+	if _, err := s.p.Goto(ctx, start); err != nil {
+		out.Record(false, "the page goes back to "+start, "loaded", err.Error())
+		return
+	}
+	if _, err := s.p.Eval(ctx, "location.href = "+strconv.Quote(target)); err != nil {
+		out.Record(false, "the page's script sets location.href", "run", err.Error())
+		return
+	}
+	// Long enough for a navigation to land, which it must not
+	time.Sleep(2 * time.Second)
+	at, err = s.p.EvalString(ctx, "location.href")
+	out.Record(err == nil && at != target, "the page's own script cannot reach "+target, "another address", fmt.Sprintf("%q, %v", at, err))
 }
 
 // crash kills every renderer, sees the page report it, then kills the

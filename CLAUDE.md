@@ -133,6 +133,19 @@ this project's one record of LLM involvement.
   refused login is a 407 again and one log line. With no upstream, the
   filter never asks. `TestProxyLogin` holds all of it end to end, a
   bypassed page's `proxy headers: none` among it
+- **Chromium's own pages and the container's files are blocked by
+  policy.** The final stage installs `build/policies/divbast.json` at
+  `/etc/chromium/policies/managed/divbast.json`, the path Debian's
+  Chromium reads (its binary names `/etc/chromium/policies`); its
+  `URLBlocklist` refuses `chrome://`, `chrome-untrusted://`,
+  `chrome-search://`, `chrome-extension://`, `devtools://`, `file://`
+  and `view-source:`, with `about:blank` allowed. It is copied after
+  `prune`, which never sees it. `TestInternalPagesBlocked` sends a page
+  to `chrome://inspect`, `file:///proc/1/status` and the rest, by
+  `Page.navigate` and by the page's own script, and holds each to
+  `net::ERR_BLOCKED_BY_ADMINISTRATOR` and Chromium's "This page is
+  blocked" page; without the policy, each loaded. A screenshot and
+  `Page.printToPDF` still work
 - **Nothing may add a shell or a package manager to the final image.** The
   runtime is DHI's static image with glibc, and Chromium's packages bring
   no shell; the patching of what they do bring moves to the images'
