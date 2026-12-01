@@ -1,0 +1,33 @@
+
+Elf file type is DYN (Position-Independent Executable file)
+Entry point 0xcee4c0
+There are 11 program headers, starting at offset 64
+
+Program Headers:
+  Type           Offset   VirtAddr           PhysAddr           FileSiz  MemSiz   Flg Align
+  PHDR           0x000040 0x0000000000000040 0x0000000000000040 0x000268 0x000268 R   0x8
+  INTERP         0x0002cc 0x00000000000002cc 0x00000000000002cc 0x00001b 0x00001b R   0x1
+      [Requesting program interpreter: /lib/ld-linux-aarch64.so.1]
+  LOAD           0x000000 0x0000000000000000 0x0000000000000000 0x63d41d8 0x63d41d8 R E 0x10000
+  LOAD           0x63df3e0 0x00000000063ef3e0 0x00000000063ef3e0 0x169fa0 0x19ace8 RW  0x10000
+  DYNAMIC        0x64fc5b8 0x000000000650c5b8 0x000000000650c5b8 0x000230 0x000230 RW  0x8
+  NOTE           0x0002a8 0x00000000000002a8 0x00000000000002a8 0x000024 0x000024 R   0x4
+  NOTE           0x63d41b8 0x00000000063d41b8 0x00000000063d41b8 0x000020 0x000020 R   0x4
+  TLS            0x63df3e0 0x00000000063ef3e0 0x00000000063ef3e0 0x000004 0x000148 R   0x8
+  GNU_EH_FRAME   0x5e670e8 0x0000000005e670e8 0x0000000005e670e8 0x0b80fc 0x0b80fc R   0x4
+  GNU_STACK      0x000000 0x0000000000000000 0x0000000000000000 0x000000 0x000000 RW  0x10
+  GNU_RELRO      0x63df3e0 0x00000000063ef3e0 0x00000000063ef3e0 0x120c20 0x120c20 R   0x1
+
+ Section to Segment mapping:
+  Segment Sections...
+   00     
+   01     .interp 
+   02     .note.gnu.build-id .interp .gnu.hash .dynsym .dynstr .gnu.version .gnu.version_r .rela.dyn .rela.plt .init .plt .text malloc_hook .fini .rodata .eh_frame_hdr .eh_frame .note.ABI-tag 
+   03     .tdata .init_array .fini_array .data.rel.ro .dynamic .got .data .bss 
+   04     .dynamic 
+   05     .note.gnu.build-id 
+   06     .note.ABI-tag 
+   07     .tdata .tbss 
+   08     .eh_frame_hdr 
+   09     
+   10     .tdata .init_array .fini_array .data.rel.ro .dynamic .got 
