@@ -20,6 +20,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -29,6 +31,10 @@ const (
 	// openTimeout is how long resolving, dialing and any upstream
 	// proxy's handshake may take, together.
 	openTimeout = 30 * time.Second
+	// idleTimeout is how long a tunnel or a response may pass no data,
+	// either way, before the filter closes it. It is a first value, to be
+	// confirmed by measurement.
+	idleTimeout = 5 * time.Minute
 	// maxHeaderBytes is the most a request's head may take, as
 	// net/http's default.
 	maxHeaderBytes = 1 << 20
@@ -65,6 +71,7 @@ type Filter struct {
 	proxyHost string
 	proxyPort uint16
 	resolver  Resolver
+	idle      time.Duration // how long a connection may sit idle: idleTimeout
 }
 
 // New makes a filter. allowRestricted lets it reach Restricted addresses.
@@ -75,7 +82,7 @@ func New(allowRestricted bool, upstream *url.URL, resolver Resolver) (*Filter, e
 	if resolver == nil {
 		resolver = net.DefaultResolver
 	}
-	f := &Filter{allow: allowRestricted, resolver: resolver}
+	f := &Filter{allow: allowRestricted, resolver: resolver, idle: idleTimeout}
 	if upstream == nil {
 		return f, nil
 	}
@@ -185,11 +192,19 @@ func (f *Filter) serve(ctx context.Context, c net.Conn) {
 	stopUp := context.AfterFunc(ctx, func() { _ = up.Close() })
 	defer stopUp()
 
+	// Data either way keeps the connection open; idle for f.idle, both
+	// sides are closed
+	w := watchIdle(f.idle, func() {
+		_ = c.Close()
+		_ = up.Close()
+	})
+	defer w.stop()
+
 	if !plain {
 		if _, err = io.WriteString(c, "HTTP/1.1 200 Connection established\r\n\r\n"); err != nil {
 			return
 		}
-		pipe(c, br, up)
+		pipe(c, w.reader(br), up, w.reader(up))
 		return
 	}
 	// One request per connection: a second one, to whatever host, comes
@@ -205,9 +220,21 @@ func (f *Filter) serve(ctx context.Context, c net.Conn) {
 		err = req.Write(up)
 	}
 	if err != nil {
+		if f.upstream != nil && f.upstream.Scheme != "socks5" {
+			f.logf("divbast-chromium: could not reach %s through the proxy %s: the connection to the proxy failed", host, f.proxyHost)
+		} else {
+			f.logf("divbast-chromium: could not reach %s: the connection failed", host)
+		}
+		reply(c, http.StatusBadGateway)
 		return
 	}
-	_, _ = io.Copy(c, up)
+	// Nothing more the client sends goes anywhere; its going away ends
+	// the request
+	go func() {
+		_, _ = io.Copy(io.Discard, w.reader(br))
+		_ = up.Close()
+	}()
+	_, _ = io.Copy(c, w.reader(up))
 }
 
 // target reads the host and port a request is for. Anything but CONNECT
@@ -375,11 +402,14 @@ func removeHopHeaders(h http.Header) {
 			}
 		}
 	}
-	for _, name := range []string{
-		"Connection", "Proxy-Connection", "Keep-Alive", "Proxy-Authenticate",
-		"Proxy-Authorization", "Te", "Trailer", "Transfer-Encoding", "Upgrade",
-	} {
+	for _, name := range []string{"Connection", "Keep-Alive", "Te", "Trailer", "Transfer-Encoding", "Upgrade"} {
 		h.Del(name)
+	}
+	// Every Proxy header and Proxy-* header is for the proxy alone
+	for name := range h {
+		if l := strings.ToLower(name); l == "proxy" || strings.HasPrefix(l, "proxy-") {
+			delete(h, name)
+		}
 	}
 }
 
@@ -390,7 +420,7 @@ func basicAuth(u *url.Userinfo) string {
 
 // pipe copies both ways until both directions end, passing each end on as
 // a half close where the connection has one.
-func pipe(client net.Conn, fromClient io.Reader, up net.Conn) {
+func pipe(client net.Conn, fromClient io.Reader, up net.Conn, fromUp io.Reader) {
 	done := make(chan struct{}, 2)
 	go func() {
 		_, _ = io.Copy(up, fromClient)
@@ -398,12 +428,71 @@ func pipe(client net.Conn, fromClient io.Reader, up net.Conn) {
 		done <- struct{}{}
 	}()
 	go func() {
-		_, _ = io.Copy(client, up)
+		_, _ = io.Copy(client, fromUp)
 		closeWrite(client)
 		done <- struct{}{}
 	}()
 	<-done
 	<-done
+}
+
+// idleWatch calls onIdle once no read through its readers has returned
+// data for d.
+type idleWatch struct {
+	d      time.Duration
+	last   atomic.Int64 // UnixNano of the last read that returned data
+	mu     sync.Mutex
+	t      *time.Timer
+	ended  bool
+	onIdle func()
+}
+
+func watchIdle(d time.Duration, onIdle func()) *idleWatch {
+	w := &idleWatch{d: d, onIdle: onIdle}
+	w.last.Store(time.Now().UnixNano())
+	w.mu.Lock()
+	w.t = time.AfterFunc(d, w.check)
+	w.mu.Unlock()
+	return w
+}
+
+// check runs when the timer fires: idle for d, it ends the connection;
+// otherwise it waits out the rest of d from the last read.
+func (w *idleWatch) check() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.ended {
+		return
+	}
+	if idle := time.Since(time.Unix(0, w.last.Load())); idle < w.d {
+		w.t.Reset(w.d - idle)
+		return
+	}
+	w.ended = true
+	w.onIdle()
+}
+
+func (w *idleWatch) stop() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.ended = true
+	w.t.Stop()
+}
+
+// reader is r, each read that returns data counting as activity.
+func (w *idleWatch) reader(r io.Reader) io.Reader { return &activeReader{r: r, w: w} }
+
+type activeReader struct {
+	r io.Reader
+	w *idleWatch
+}
+
+func (a *activeReader) Read(p []byte) (int, error) {
+	n, err := a.r.Read(p)
+	if n > 0 {
+		a.w.last.Store(time.Now().UnixNano())
+	}
+	return n, err
 }
 
 func closeWrite(c net.Conn) {

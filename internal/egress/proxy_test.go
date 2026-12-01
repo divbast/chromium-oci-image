@@ -20,6 +20,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -77,6 +78,12 @@ func (d *testDialer) dial(ctx context.Context, network, address string) (net.Con
 	d.mu.Unlock()
 	if !ok {
 		return nil, fmt.Errorf("test dialer: no route to %s", address)
+	}
+	if to == "broken" {
+		// A connection that takes nothing written to it
+		mine, theirs := net.Pipe()
+		_ = theirs.Close()
+		return mine, nil
 	}
 	var nd net.Dialer
 	return nd.DialContext(ctx, network, to)
@@ -150,7 +157,7 @@ func backend(t *testing.T) *httptest.Server {
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var proxyHeaders []string
 		for k := range r.Header {
-			if strings.HasPrefix(k, "Proxy-") {
+			if k == "Proxy" || strings.HasPrefix(k, "Proxy-") {
 				proxyHeaders = append(proxyHeaders, k)
 			}
 		}
@@ -1015,4 +1022,293 @@ func TestLogNeverHasPathOrQuery(t *testing.T) {
 		t.Errorf("logged %q, want %q twice", got, want)
 	}
 	checkNoSecrets(t, got)
+}
+
+// rawRequest sends raw to the filter at addr and reads one answer.
+func rawRequest(t *testing.T, addr, raw string) (c net.Conn, br *bufio.Reader, status int, body string) {
+	t.Helper()
+	c = dialFilter(t, addr)
+	if _, err := io.WriteString(c, raw); err != nil {
+		t.Fatal(err)
+	}
+	br = bufio.NewReader(c)
+	status, body = readAnswer(t, br, nil)
+	return c, br, status, body
+}
+
+// countingBackend is an HTTP server on loopback that records the host and
+// target of each request it answers.
+func countingBackend(t *testing.T) (s *httptest.Server, hits func() []string) {
+	t.Helper()
+	var mu sync.Mutex
+	var seen []string
+	s = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen = append(seen, r.Host+r.RequestURI)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = io.WriteString(w, "ok")
+	}))
+	t.Cleanup(s.Close)
+	return s, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(seen)
+	}
+}
+
+// TestEveryProxyHeaderStripped holds that no Proxy header, nor any
+// Proxy-* one, whatever its case, reaches the site.
+func TestEveryProxyHeaderStripped(t *testing.T) {
+	t.Parallel()
+	b := backend(t)
+	r := resolver(map[string][]string{"public.example": {publicIP}})
+	d := &testDialer{routes: map[string]string{publicIP + ":80": hostOf(t, b)}}
+	var l logLines
+	addr := start(t, false, "", r, d, &l)
+	status, body := plainGet(t, addr, "http://public.example/",
+		"Proxy: x\r\nProxy-Foo: y\r\nPROXY-BAR: z\r\nproxy-authorization: Basic eDp5\r\n")
+	if status != http.StatusOK {
+		t.Fatalf("GET answered %d", status)
+	}
+	if body != "target=/ host=public.example proxy-headers=[]" {
+		t.Errorf("the site saw %q", body)
+	}
+}
+
+// TestHostHeaderIgnored is an absolute-form request whose Host header
+// names another host: the filter resolves, dials and forwards to the
+// URL's host, the one it checked, alone.
+func TestHostHeaderIgnored(t *testing.T) {
+	t.Parallel()
+	b := backend(t)
+	r := resolver(map[string][]string{"public.example": {publicIP}, "private.example": {"10.0.0.1"}})
+	d := &testDialer{routes: map[string]string{publicIP + ":80": hostOf(t, b), "10.0.0.1:80": hostOf(t, b)}}
+	var l logLines
+	addr := start(t, false, "", r, d, &l)
+	_, _, status, body := rawRequest(t, addr, "GET http://public.example/x HTTP/1.1\r\nHost: private.example\r\n\r\n")
+	if status != http.StatusOK || body != "target=/x host=public.example proxy-headers=[]" {
+		t.Errorf("answered %d %q", status, body)
+	}
+	if got := r.questions(); !slices.Equal(got, []string{"public.example"}) {
+		t.Errorf("resolver asked %v", got)
+	}
+	if got := d.addresses(); !slices.Equal(got, []string{publicIP + ":80"}) {
+		t.Errorf("dialed %v", got)
+	}
+}
+
+// TestSecondRequestGoesNowhere sends two plain requests on one client
+// connection, pipelined and then one after the other: only the first
+// reaches a site, and the second is neither resolved nor dialed.
+func TestSecondRequestGoesNowhere(t *testing.T) {
+	t.Parallel()
+	first := "GET http://public.example/first HTTP/1.1\r\nHost: public.example\r\n\r\n"
+	second := "GET http://other.example/second HTTP/1.1\r\nHost: other.example\r\n\r\n"
+	for _, pipelined := range []bool{true, false} {
+		t.Run(fmt.Sprintf("pipelined=%t", pipelined), func(t *testing.T) {
+			t.Parallel()
+			b, hits := countingBackend(t)
+			r := resolver(map[string][]string{"public.example": {publicIP}, "other.example": {"93.184.215.15"}})
+			d := &testDialer{routes: map[string]string{publicIP + ":80": hostOf(t, b), "93.184.215.15:80": hostOf(t, b)}}
+			var l logLines
+			addr := start(t, false, "", r, d, &l)
+			raw := first
+			if pipelined {
+				raw += second
+			}
+			c, br, status, _ := rawRequest(t, addr, raw)
+			if status != http.StatusOK {
+				t.Fatalf("first answered %d", status)
+			}
+			if !pipelined {
+				_, _ = io.WriteString(c, second)
+			}
+			// The filter closes the connection after the first answer. When
+			// the second request was written after that close, the kernel
+			// answers it with a reset, which is the close as this side sees it
+			if rest, err := io.ReadAll(br); (err != nil && !errors.Is(err, syscall.ECONNRESET)) || len(rest) != 0 {
+				t.Errorf("after the first answer: %q, %v; want the connection closed", rest, err)
+			}
+			if got := hits(); !slices.Equal(got, []string{"public.example/first"}) {
+				t.Errorf("the sites saw %q", got)
+			}
+			if got := r.questions(); !slices.Equal(got, []string{"public.example"}) {
+				t.Errorf("resolver asked %v", got)
+			}
+			if got := d.addresses(); !slices.Equal(got, []string{publicIP + ":80"}) {
+				t.Errorf("dialed %v", got)
+			}
+		})
+	}
+}
+
+// TestFailedWriteUpstream is a plain request whose write to the site, or
+// to the proxy, fails: 502 and one line, as for any other failure.
+func TestFailedWriteUpstream(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, upstream, route, want string }{
+		{
+			"direct", "", publicIP + ":80",
+			"divbast-chromium: could not reach public.example: the connection failed",
+		},
+		{
+			"chained", "http://proxy.example:3128", publicIP + ":3128",
+			"divbast-chromium: could not reach public.example through the proxy proxy.example: the connection to the proxy failed",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := resolver(map[string][]string{"public.example": {publicIP}, "proxy.example": {publicIP}})
+			d := &testDialer{routes: map[string]string{tc.route: "broken"}}
+			var l logLines
+			addr := start(t, false, tc.upstream, r, d, &l)
+			status, _ := plainGet(t, addr, "http://user:hunter2@public.example/secret-path?token=s3cr3t", "")
+			if status != http.StatusBadGateway {
+				t.Errorf("answered %d, want 502", status)
+			}
+			if got := l.all(); !slices.Equal(got, []string{tc.want}) {
+				t.Errorf("logged %q, want %q", got, tc.want)
+			}
+			checkNoSecrets(t, l.all())
+		})
+	}
+}
+
+// idleSite is a TCP server on loopback. Given a head, it reads one request
+// from each connection and answers with the head; then it echoes whatever
+// comes until the far end goes, and reports each connection's end on
+// ended.
+func idleSite(t *testing.T, head string) (addr string, ended chan struct{}) {
+	t.Helper()
+	l := listen(t)
+	ended = make(chan struct{}, 4)
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = c.Close() }()
+				br := bufio.NewReader(c)
+				if head != "" {
+					if _, err := http.ReadRequest(br); err != nil {
+						return
+					}
+					_, _ = io.WriteString(c, head)
+				}
+				_, _ = io.Copy(c, br)
+				ended <- struct{}{}
+			}()
+		}
+	}()
+	return l.Addr().String(), ended
+}
+
+// idleFilter starts a filter whose idle timeout is idle, reaching site
+// for public.example on port.
+func idleFilter(t *testing.T, idle time.Duration, site string, port int) string {
+	t.Helper()
+	r := resolver(map[string][]string{"public.example": {publicIP}})
+	d := &testDialer{routes: map[string]string{fmt.Sprintf("%s:%d", publicIP, port): site}}
+	f, err := New(false, nil, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var l logLines
+	f.Dial, f.Logf, f.idle = d.dial, l.logf, idle
+	return startWith(t, f)
+}
+
+// closedWithin reports whether reading from br ends, at EOF or on an error
+// other than the deadline, within d.
+func closedWithin(c net.Conn, br *bufio.Reader, d time.Duration) bool {
+	_ = c.SetReadDeadline(time.Now().Add(d))
+	_, err := io.Copy(io.Discard, br)
+	var ne net.Error
+	return !errors.As(err, &ne) || !ne.Timeout()
+}
+
+func waitEnded(t *testing.T, ended chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-ended:
+	case <-time.After(2 * time.Second):
+		t.Errorf("the site's side of %s stayed open", what)
+	}
+}
+
+// TestIdleTimeout holds that a tunnel and a plain response close once no
+// data has passed either way for the idle timeout, that data either way
+// keeps them open, and that a plain request's client going away closes
+// the connection to the site at once.
+func TestIdleTimeout(t *testing.T) {
+	t.Parallel()
+	const idle = 300 * time.Millisecond
+	t.Run("idle tunnel closes", func(t *testing.T) {
+		t.Parallel()
+		site, ended := idleSite(t, "")
+		addr := idleFilter(t, idle, site, 443)
+		c, br, status := connect(t, addr, "public.example:443")
+		if status != http.StatusOK {
+			t.Fatalf("CONNECT answered %d", status)
+		}
+		if !closedWithin(c, br, 2*time.Second) {
+			t.Error("an idle tunnel stayed open")
+		}
+		waitEnded(t, ended, "an idle tunnel")
+	})
+	t.Run("busy tunnel stays open", func(t *testing.T) {
+		t.Parallel()
+		site, _ := idleSite(t, "")
+		addr := idleFilter(t, idle, site, 443)
+		c, br, status := connect(t, addr, "public.example:443")
+		if status != http.StatusOK {
+			t.Fatalf("CONNECT answered %d", status)
+		}
+		// Data every third of the timeout, for four times the timeout
+		for i := range 12 {
+			if _, err := fmt.Fprintf(c, "ping %d\n", i); err != nil {
+				t.Fatalf("write %d: %v", i, err)
+			}
+			_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+			if _, err := br.ReadString('\n'); err != nil {
+				t.Fatalf("echo %d: %v", i, err)
+			}
+			time.Sleep(idle / 3)
+		}
+		if !closedWithin(c, br, 2*time.Second) {
+			t.Error("the tunnel stayed open once idle")
+		}
+	})
+	t.Run("idle plain response closes", func(t *testing.T) {
+		t.Parallel()
+		// A response that promises a body it never sends
+		site, ended := idleSite(t, "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\npart")
+		addr := idleFilter(t, idle, site, 80)
+		c := dialFilter(t, addr)
+		_, _ = io.WriteString(c, "GET http://public.example/ HTTP/1.1\r\nHost: public.example\r\n\r\n")
+		if !closedWithin(c, bufio.NewReader(c), 2*time.Second) {
+			t.Error("an idle response stayed open")
+		}
+		waitEnded(t, ended, "an idle response")
+	})
+	t.Run("plain client going away closes the site", func(t *testing.T) {
+		t.Parallel()
+		site, ended := idleSite(t, "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\npart")
+		addr := idleFilter(t, time.Minute, site, 80)
+		c := dialFilter(t, addr)
+		_, _ = io.WriteString(c, "GET http://public.example/ HTTP/1.1\r\nHost: public.example\r\n\r\n")
+		br := bufio.NewReader(c)
+		if _, err := br.Peek(1); err != nil {
+			t.Fatal(err)
+		}
+		tc, ok := c.(*net.TCPConn)
+		if !ok {
+			t.Fatalf("the client connection is a %T", c)
+		}
+		_ = tc.CloseWrite()
+		waitEnded(t, ended, "a response whose client went")
+	})
 }
