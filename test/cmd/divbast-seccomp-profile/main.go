@@ -11,8 +11,11 @@
 //
 //	divbast-seccomp-profile [-C DIR] [-check]
 //
-// It runs from the repository's root, or the one -C names, after
-// `just setup` has checked divbast/ci out into .ci. It refuses a copy of
+// It lives in the test module, which imports divbast/ci, and runs as
+// `go -C test run ./cmd/divbast-seccomp-profile`: it works on the
+// repository's root, by default the test module's parent, or the
+// directory -C names, after `just setup` has checked divbast/ci out
+// into .ci. It refuses a copy of
 // Docker's default profile whose sha256 is not the one ci pins beside it.
 // The profile is written as JSON indented by two spaces, with Docker's
 // fields in Docker's order, and ends in a newline, so the same copy
@@ -71,7 +74,7 @@ func main() {
 func run(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	dir := flags.String("C", ".", "the repository's `directory`")
+	dir := flags.String("C", "..", "the repository's `directory`")
 	check := flags.Bool("check", false, "write nothing, and fail unless the profile is what it would write")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -114,7 +117,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		if !bytes.Equal(got, want) {
-			complain(stderr, "%s is not what Docker's default profile at the ci pin, %s, and the additions give: go run ./cmd/%s writes it",
+			complain(stderr, "%s is not what Docker's default profile at the ci pin, %s, and the additions give: go -C test run ./cmd/%s writes it",
 				profileFile, contract.DockerDefaultSeccompTag, name)
 			return 1
 		}

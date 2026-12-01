@@ -60,7 +60,7 @@ func idleSession(t *testing.T, env map[string]string, probeArgs ...string) {
 		Confine: harness.Contract(tmpfsSize),
 		Env:     all,
 		Extra:   []string{"--security-opt", "seccomp=" + abs},
-		Probe:   &harness.ProbeSpec{AppPackage: "./test/probe"},
+		Probe:   &harness.ProbeSpec{AppPackage: "./probe"},
 	})
 	if err != nil {
 		t.Fatal(err)

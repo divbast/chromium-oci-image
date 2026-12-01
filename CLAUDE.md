@@ -70,18 +70,19 @@ this project's one record of LLM involvement.
   `--no-sandbox`, `--disable-namespace-sandbox` or
   `--disable-setuid-sandbox`
 - **The profile is generated, never edited by hand.**
-  `go run ./cmd/divbast-seccomp-profile` writes it from the copy of
-  Docker's default profile in `.ci`, at the commit the workflows pin,
-  after checking that copy's sha256 against the one divbast/ci pins
-  beside it; `-check`, which `just lint` runs, fails when the file is not
-  what it would write. Renovate's pull request that moves the pin of
-  divbast/ci rewrites it: its clone has no `.ci`, so
-  `go run ./cmd/divbast-ci-checkout` first checks divbast/ci out there at
-  the new pin, as `just ci-checkout` does, and the generator runs after
-  it; ci's Renovate allows both commands, and only the profile is
-  committed. Its test also has divbast/ci's contract check the
-  profile as it checks a declared one. Each syscall the profile adds must
-  be one of `contract.AllowedSeccompAdditions`. The contract allows five
+  `go -C test run ./cmd/divbast-seccomp-profile` writes it from the
+  copy of Docker's default profile in `.ci`, at the commit the
+  workflows pin, after checking that copy's sha256 against the one
+  divbast/ci pins beside it; `-check`, which `just lint` runs, fails
+  when the file is not what it would write. Renovate's pull request
+  that moves the pin of divbast/ci rewrites it: its clone has no `.ci`,
+  so `go run ./cmd/divbast-ci-checkout`, in the root module, first
+  checks divbast/ci out there at the new pin, as `just ci-checkout`
+  does, and the generator, in the test module, runs after it; ci's
+  Renovate allows both commands, and only the profile is committed.
+  Its test also has divbast/ci's contract check the profile as it
+  checks a declared one. Each syscall the profile adds must be one of
+  `contract.AllowedSeccompAdditions`. The contract allows five
   (`clone`, `clone3`, `unshare`, `setns`, `chroot`); this profile adds
   three, `clone`, `unshare` and `chroot`, the ones proven needed: with
   each of the five taken out in turn, under Docker and rootless Podman
@@ -211,13 +212,16 @@ the server's Popen, each other `execl` shape with it, and has
   does, with `DHI_USERNAME` and `DHI_TOKEN` set
 - `just acceptance`, `just test`: the suite, under `ENGINE`, through
   `divbast-testcount`. One test:
-  `ENGINE=docker IMAGE=localhost/chromium:dev mise exec -- go test -run
-  TestSandboxUnderProfile ./test/acceptance/`
-- `just lint`: every lint gate, and `divbast-seccomp-profile -check`.
+  `ENGINE=docker IMAGE=localhost/chromium:dev mise exec -- go -C test
+  test -run TestSandboxUnderProfile ./acceptance/`
+- `just lint`: every lint gate, in both Go modules, `modsync -check`
+  and `divbast-seccomp-profile -check`.
   Needs Docker logged in to dhi.io, for `docker build --check`
 - `go run ./cmd/divbast-ci-checkout`: what `just ci-checkout` does, in
   Go, for Renovate's clone, where just is not installed
-- `go run ./cmd/divbast-seccomp-profile`: `chromium-seccomp.json` again,
+- `go run ./cmd/modsync`: gives the test module the root module's
+  version and go.sum lines of each module both require
+- `go -C test run ./cmd/divbast-seccomp-profile`: `chromium-seccomp.json` again,
   from `.ci`'s copy of Docker's default profile
 - `just archive`, `just scan`: the image as an OCI archive, then
   `divbast-scan` over it and the published `:latest`
@@ -230,6 +234,16 @@ the server's Popen, each other `execl` shape with it, and has
   GitHub, pinact's and zizmor's, take a fine-grained token from
   `GITHUB_TOKEN` and nothing else, as divbast/ci's README says; CI passes
   its own
+- **Two Go modules.** The root module is the launcher's (`cmd/`,
+  `internal/`, `build/`'s tests) and requires nothing from divbast/ci.
+  `test/` is a module of its own, the acceptance suite, its probe and
+  the profile's generator, which imports ci's `harness` and `contract`
+  through `replace github.com/divbast/ci => ../.ci`. Renovate's clone
+  has no `.ci`, so Go cannot load the test module there: Renovate reads
+  the root module alone, and after each of its Go updates runs
+  `go run ./cmd/modsync`, which needs neither `.ci` nor the network, and
+  commits `test/go.mod` and `test/go.sum` with the update. `just lint`
+  fails when the two are out of step
 - **Go builds with the toolchain mise installs and nothing else**:
   `GOTOOLCHAIN=local`, and `GOFLAGS=-mod=readonly`
 
