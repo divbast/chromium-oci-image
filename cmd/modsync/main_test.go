@@ -101,7 +101,7 @@ func TestSync(t *testing.T) {
 	mod := readFile(t, filepath.Join(dir, testDir, "go.mod"))
 	for _, want := range []string{"example.com/shared v1.2.0", "example.com/testonly v0.3.0", "replace example.com/testonly => ../elsewhere"} {
 		if !strings.Contains(mod, want) {
-			t.Errorf("go.mod lacks %q:\n%s", want, mod)
+			t.Errorf("go.mod does not hold %q:\n%s", want, mod)
 		}
 	}
 	if strings.Contains(mod, "example.com/rootonly") {

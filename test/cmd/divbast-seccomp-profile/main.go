@@ -15,8 +15,8 @@
 // `go -C test run ./cmd/divbast-seccomp-profile`: it works on the
 // repository's root, by default the test module's parent, or the
 // directory -C names, after `just setup` has checked divbast/ci out
-// into .ci. It refuses a copy of
-// Docker's default profile whose sha256 is not the one ci pins beside it.
+// into .ci. It refuses a copy of Docker's default profile whose sha256
+// is not the one ci pins beside it.
 // The profile is written as JSON indented by two spaces, with Docker's
 // fields in Docker's order, and ends in a newline, so the same copy
 // always gives the same bytes. With -check, it writes nothing, and fails

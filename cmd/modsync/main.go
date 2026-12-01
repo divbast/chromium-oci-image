@@ -5,7 +5,7 @@
 // for every module both require, test/go.mod gets the root's version,
 // and test/go.sum the root go.sum's lines for it, in place of its own.
 // The test module imports divbast/ci through a replace of ../.ci, the
-// checkout just setup makes, which Renovate's clone lacks, so Renovate
+// checkout just setup makes. Renovate's clone has no .ci, so Renovate
 // leaves it alone and runs this after each Go update of the root
 // module instead. It reads and writes the four files alone, and runs go
 // mod edit, which reads one go.mod and needs neither .ci nor the

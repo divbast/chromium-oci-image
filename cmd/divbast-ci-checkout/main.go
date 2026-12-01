@@ -17,15 +17,19 @@
 // one of divbast/ci's workflows, and requires one ref in all, a full
 // commit SHA. When .ci is a checkout at that commit already, it does
 // nothing more. Otherwise it fetches that one commit with git, at depth
-// 1, into .ci, and deletes .ci/bin, which holds tools built from the
-// commit before. It refuses a .ci with changes of its own.
+// 1, into .ci, checks .ci is then at that commit, and deletes .ci/bin,
+// which holds tools built from the commit before. It refuses a .ci that
+// is not a directory, such as a symlink, or not a git repository of its
+// own, and one with changes of its own; and gives up after 5 minutes.
 //
 // Exit codes:
 //
 //	0  .ci is at the pinned commit; or -h or -help asked for the usage,
 //	   which goes to stderr
 //	1  the workflows do not call divbast/ci at one full commit SHA; .ci
-//	   holds changes of its own; or git failed
+//	   is not a directory, not a git repository of its own, or holds
+//	   changes of its own; git failed, or did not finish in time; or .ci
+//	   is not at the pinned commit after the checkout
 //	2  the command line is wrong
 package main
 
@@ -36,12 +40,14 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 )
 
 const name = "divbast-ci-checkout"
@@ -51,6 +57,10 @@ var ciURL = "https://github.com/divbast/ci"
 
 // ciDir is the checkout, relative to the repository's root.
 const ciDir = ".ci"
+
+// within bounds a whole run: the fetch is one commit at depth 1, which
+// takes seconds.
+var within = 5 * time.Minute
 
 // usesRE matches a `uses:` of one of divbast/ci's workflows, in any case,
 // as the justfile's ci-checkout does, and captures its ref.
@@ -78,25 +88,47 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	sha, err := pin(*dir)
-	if err != nil {
-		complain(stderr, "%v", err)
+	ctx, cancel := context.WithTimeout(ctx, within)
+	defer cancel()
+	if err := checkout(ctx, *dir, stdout); err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			complain(stderr, "the checkout did not finish within %s: %v", within, err)
+		} else {
+			complain(stderr, "%v", err)
+		}
 		return 1
 	}
-	ci := filepath.Join(*dir, ciDir)
-	if head, err := git(ctx, ci, "rev-parse", "HEAD"); err == nil && head == sha {
-		return say(stdout, stderr, "%s is already at %s\n", ciDir, sha)
+	return 0
+}
+
+// checkout checks divbast/ci out into dir's .ci at the pinned commit,
+// and says what it did on stdout.
+func checkout(ctx context.Context, dir string, stdout io.Writer) error {
+	sha, err := pin(dir)
+	if err != nil {
+		return err
 	}
-	if _, err := os.Stat(filepath.Join(ci, ".git")); err == nil {
-		changed, err := git(ctx, ci, "status", "--porcelain")
-		if err != nil {
-			complain(stderr, "%v", err)
-			return 1
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	ci := filepath.Join(dir, ciDir)
+	fi, err := root.Lstat(ciDir)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+	case err != nil:
+		return err
+	case !fi.IsDir():
+		return fmt.Errorf("%s is not a directory of its own, but %s: remove it, and run again", ciDir, fi.Mode().Type())
+	default:
+		var at bool
+		if at, err = existing(ctx, ci, sha); err != nil {
+			return err
 		}
-		if changed != "" {
-			complain(stderr, "moving %s to %s would carry its own changes across, or stop on them; save or discard them first:\n%s",
-				ciDir, sha, changed)
-			return 1
+		if at {
+			_, err = fmt.Fprintf(stdout, "%s: %s is already at %s\n", name, ciDir, sha)
+			return err
 		}
 	}
 	for _, step := range [][]string{
@@ -104,16 +136,79 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		{"-C", ci, "fetch", "-q", "--depth", "1", ciURL, sha},
 		{"-C", ci, "checkout", "-q", "FETCH_HEAD"},
 	} {
-		if _, err := git(ctx, "", step...); err != nil {
-			complain(stderr, "%v", err)
-			return 1
+		if _, err = git(ctx, "", step...); err != nil {
+			return err
 		}
 	}
-	if err := os.RemoveAll(filepath.Join(ci, "bin")); err != nil {
-		complain(stderr, "%v", err)
-		return 1
+	err = verifyHead(ctx, ci, sha)
+	if err != nil {
+		return err
 	}
-	return say(stdout, stderr, "checked divbast/ci out into %s at %s\n", ciDir, sha)
+	err = root.RemoveAll(filepath.Join(ciDir, "bin"))
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(stdout, "%s: checked divbast/ci out into %s at %s\n", name, ciDir, sha)
+	return err
+}
+
+// existing checks a .ci that is already there: it must be a git
+// repository of its own, and it reports whether that is at sha already.
+// When it is not, it must hold no changes of its own.
+func existing(ctx context.Context, ci, sha string) (at bool, err error) {
+	err = ownRepository(ctx, ci)
+	if err != nil {
+		return false, err
+	}
+	if head, herr := git(ctx, ci, "rev-parse", "HEAD"); herr == nil && head == sha {
+		return true, nil
+	}
+	changed, err := git(ctx, ci, "status", "--porcelain")
+	if err != nil {
+		return false, err
+	}
+	if changed != "" {
+		return false, fmt.Errorf("moving %s to %s would carry its own changes across, or stop on them; save or discard them first:\n%s",
+			ciDir, sha, changed)
+	}
+	return false, nil
+}
+
+// ownRepository returns nil when ci is the top of a git repository of
+// its own, and an error when it is no repository, or a folder inside
+// another one, such as the repository's own checkout, which git would
+// take for it.
+func ownRepository(ctx context.Context, ci string) error {
+	refuse := fmt.Errorf("%s is not a git repository of its own: remove it, and run again", ciDir)
+	top, err := git(ctx, ci, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return refuse
+	}
+	abs, err := filepath.Abs(ci)
+	if err != nil {
+		return err
+	}
+	want, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return err
+	}
+	got, err := filepath.EvalSymlinks(top)
+	if err != nil || got != want {
+		return refuse
+	}
+	return nil
+}
+
+// verifyHead returns nil when the checkout in ci is at sha.
+func verifyHead(ctx context.Context, ci, sha string) error {
+	head, err := git(ctx, ci, "rev-parse", "HEAD")
+	if err != nil {
+		return err
+	}
+	if head != sha {
+		return fmt.Errorf("%s is at %s after the checkout, not at %s, the pinned commit", ciDir, head, sha)
+	}
+	return nil
 }
 
 // pin returns the one ref the workflows under dir call divbast/ci at,
@@ -160,16 +255,6 @@ func git(ctx context.Context, dir string, args ...string) (string, error) {
 		return "", fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
 	}
 	return strings.TrimSpace(stdout.String()), nil
-}
-
-// say writes one line to stdout after the command's name, and returns 0,
-// or 1 when the write fails.
-func say(stdout, stderr io.Writer, format string, args ...any) int {
-	if _, err := fmt.Fprintf(stdout, name+": "+format, args...); err != nil {
-		complain(stderr, "%v", err)
-		return 1
-	}
-	return 0
 }
 
 // complain writes one line to stderr, after the command's name. A failed

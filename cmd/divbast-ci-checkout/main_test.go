@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 const (
@@ -83,9 +84,8 @@ func gitIn(t *testing.T, dir string, args ...string) string {
 // TestCheckout fetches the pinned commit of a stand-in for divbast/ci
 // into .ci and deletes .ci/bin; does nothing more when .ci is there
 // already; moves .ci when the pin moves; and refuses a .ci with changes
-// of its own.
-//
-//nolint:paralleltest // it sets ciURL, which run reads
+// of its own. It is not parallel: it sets ciURL, which run reads, and
+// moves into the repository, as Renovate runs the command.
 func TestCheckout(t *testing.T) {
 	upstream := t.TempDir()
 	gitIn(t, upstream, "init", "-q")
@@ -122,6 +122,12 @@ func TestCheckout(t *testing.T) {
 		t.Fatalf(".ci holds a file of the later commit: %v", err)
 	}
 	checkout(0, ".ci is already at "+first)
+	// From the repository's root, as Renovate runs it, with no -C
+	t.Chdir(repo)
+	var stdout, stderr bytes.Buffer
+	if code := run(t.Context(), nil, &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), ".ci is already at "+first) {
+		t.Fatalf("from the root: exit %d, %q %q", code, stdout.String(), stderr.String())
+	}
 
 	if err := os.MkdirAll(filepath.Join(ci, "bin"), 0o750); err != nil {
 		t.Fatal(err)
@@ -155,5 +161,93 @@ func TestUsage(t *testing.T) {
 		if code := run(t.Context(), args, &stdout, &stderr); code != 2 {
 			t.Errorf("%v: exit %d, want 2", args, code)
 		}
+	}
+}
+
+// pinnedRepo is a repository whose workflows call divbast/ci at a SHA.
+func pinnedRepo(t *testing.T) string {
+	t.Helper()
+	return workflows(t, map[string]string{"build.yml": "    uses: divbast/ci/.github/workflows/app-check.yml@" + shaA + "\n"})
+}
+
+// TestRefusesSymlink refuses a .ci that is a symlink, and leaves what it
+// points at as it was: bin there is not deleted, and nothing is fetched
+// into it.
+func TestRefusesSymlink(t *testing.T) {
+	t.Parallel()
+	repo := pinnedRepo(t)
+	outside := t.TempDir()
+	if err := os.Mkdir(filepath.Join(outside, "bin"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(repo, ciDir)); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := run(t.Context(), []string{"-C", repo}, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "not a directory") {
+		t.Errorf("exit %d, %q; want 1, refusing the symlink", code, stderr.String())
+	}
+	if _, err := os.Stat(filepath.Join(outside, "bin")); err != nil {
+		t.Errorf("the symlink's target lost bin: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(outside, ".git")); !os.IsNotExist(err) {
+		t.Errorf("a repository was made in the symlink's target: %v", err)
+	}
+}
+
+// TestRefusesForeignCI refuses a .ci directory that is not a git
+// repository of its own: inside the repository's own checkout, git would
+// take the parent's repository for it, and a checkout there would move
+// the repository itself.
+func TestRefusesForeignCI(t *testing.T) {
+	t.Parallel()
+	repo := pinnedRepo(t)
+	gitIn(t, repo, "init", "-q")
+	if err := os.MkdirAll(filepath.Join(repo, ciDir, "bin"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := run(t.Context(), []string{"-C", repo}, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "not a git repository of its own") {
+		t.Errorf("exit %d, %q; want 1, refusing .ci", code, stderr.String())
+	}
+	if _, err := os.Stat(filepath.Join(repo, ciDir, "bin")); err != nil {
+		t.Errorf(".ci/bin was deleted: %v", err)
+	}
+}
+
+// TestVerifyHead takes a checkout at the pinned commit, and refuses one
+// at any other.
+func TestVerifyHead(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	gitIn(t, dir, "init", "-q")
+	if err := os.WriteFile(filepath.Join(dir, "f"), []byte("f"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, dir, "add", "f")
+	gitIn(t, dir, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "f")
+	head := gitIn(t, dir, "rev-parse", "HEAD")
+	if err := verifyHead(t.Context(), dir, head); err != nil {
+		t.Errorf("at the pinned commit: %v", err)
+	}
+	if err := verifyHead(t.Context(), dir, shaB); err == nil || !strings.Contains(err.Error(), "not at "+shaB) {
+		t.Errorf("at another commit: %v, want an error naming %s", err, shaB)
+	}
+}
+
+// TestTimeout gives up, with one plain line, once its time is up.
+//
+//nolint:paralleltest // it sets within, which run reads
+func TestTimeout(t *testing.T) {
+	old := within
+	within = time.Nanosecond
+	t.Cleanup(func() { within = old })
+	repo := pinnedRepo(t)
+	var stdout, stderr bytes.Buffer
+	if code := run(t.Context(), []string{"-C", repo}, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "did not finish within 1ns") {
+		t.Errorf("exit %d, %q; want 1, saying it ran out of time", code, stderr.String())
+	}
+	if _, err := os.Stat(filepath.Join(repo, ciDir)); !os.IsNotExist(err) {
+		t.Errorf(".ci was made: %v", err)
 	}
 }

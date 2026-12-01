@@ -82,6 +82,11 @@ seccomp-check:
 # acceptance, run in both modules, or in test; .ci is named as a path
 # rather than by ci's ci_dir, so the justfile parses before .ci exists.
 
+# go-lint, go-test and acceptance are copies of divbast/ci's recipes of
+# the same names, in common.just and app.just, made to run in both
+# modules: when ci changes one of those, the copy here must follow it, in
+# the pull request that moves the pin.
+
 # Every Go gate but the tests, in both modules, and the two modules in step
 go-lint:
     go run ./cmd/modsync -check

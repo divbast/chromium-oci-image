@@ -1,7 +1,7 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["github>divbast/renovate-config", "github>divbast/renovate-config:app"],
-  "description": "ignorePaths replaces the presets' list, since Renovate does not merge the option, so it is that list with test/ added. test/go.mod replaces github.com/divbast/ci with ../.ci, the checkout just setup makes, which Renovate's clone lacks, so Go cannot load the module there and Renovate leaves it alone. It follows the root module instead: after each Go update of the root module, go run ./cmd/modsync gives it the root's version and go.sum lines of each module both require, as the rule below says.",
+  "description": "ignorePaths replaces the presets' list, since Renovate does not merge the option, so it is that list with test/ added. test/go.mod replaces github.com/divbast/ci with ../.ci, the checkout just setup makes. Renovate's clone has no .ci, so Go cannot load the module there and Renovate leaves it alone. It follows the root module instead: after each Go update of the root module, go run ./cmd/modsync gives it the root's version and go.sum lines of each module both require, as the rule below says.",
   "ignorePaths": ["**/node_modules/**", "**/bower_components/**", "**/vendor/**", "**/examples/**", "**/__tests__/**", "**/__fixtures__/**", "**/.mise/locks/**", "**/.config/mise/locks/**", "test/**"],
   "customManagers": [
     {
