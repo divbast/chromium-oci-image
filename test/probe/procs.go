@@ -123,11 +123,19 @@ func renderers() []proc {
 	})
 }
 
-// browsers lists Chromium's browser processes.
+// browsers lists Chromium's browser processes: those the launcher, PID 1,
+// started itself. A Chromium with no --type= is not always one. The
+// image's HEALTHCHECK, which Docker runs every 5 s while the container
+// starts, runs chromium --version, a child of the health command; and a
+// child a browser forks shows the browser's own argv until it execs.
 func browsers() []proc {
 	return slices.DeleteFunc(procs(), func(p proc) bool {
 		kind, ok := p.isChromium()
-		return !ok || kind != ""
+		if !ok || kind != "" {
+			return true
+		}
+		ppid, ok := statusField(p.pid, "PPid")
+		return !ok || ppid != "1"
 	})
 }
 
