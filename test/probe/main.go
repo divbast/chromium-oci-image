@@ -64,6 +64,7 @@ func main() {
 		"waitfile":     {Args: []string{"name", "seconds"}, Run: waitfile},
 		"fill":         {Run: fill},
 		"fixture":      {Run: fixture},
+		"watch":        {Args: []string{"name"}, Run: watch},
 	}, os.Args[1:], os.Stdout, os.Stderr))
 }
 

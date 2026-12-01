@@ -85,6 +85,7 @@ func (lineWriter) Write(p []byte) (int, error) { return fmt.Print(string(p)) }
 // pageServer is the fixture's page server.
 func pageServer(logger *log.Logger) http.Handler {
 	mux := http.NewServeMux()
+	heavyRoutes(mux)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		logger.Printf("fixture: the page server took %s %s", r.Method, r.URL.Path)
 		if r.URL.Path != "/" {

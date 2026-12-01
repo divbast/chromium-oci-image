@@ -4,6 +4,7 @@
 package acceptance
 
 import (
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
@@ -70,6 +71,7 @@ type launchSpec struct {
 	env     map[string]string
 	mounts  []harness.Mount
 	fixture bool
+	tmpfs   string
 }
 
 // launched is a running launcher: its container, the probe in it, and,
@@ -124,7 +126,7 @@ func launch(t *testing.T, spec launchSpec) *launched {
 	l.c, err = e.Start(ctx, t, &harness.RunSpec{
 		Image:   image,
 		Network: network,
-		Confine: harness.Contract(tmpfsSize),
+		Confine: harness.Contract(cmp.Or(spec.tmpfs, tmpfsSize)),
 		Env:     env,
 		Mounts:  spec.mounts,
 		Extra:   []string{"--security-opt", "seccomp=" + abs},

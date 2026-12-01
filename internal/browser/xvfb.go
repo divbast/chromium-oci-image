@@ -143,6 +143,11 @@ func (l *launcher) startXvfb(ctx context.Context, deadline <-chan time.Time,
 // once the one grace has passed, SIGKILL to each group whose leader has
 // not ended, and returns once all of ps have been collected.
 func (l *launcher) stop(ps ...*supervise.Process) {
+	began := time.Now()
+	killed := false
+	defer func() {
+		fmt.Fprintf(os.Stderr, "divbast-chromium: MEASURE browser stop took %s killed=%t\n", time.Since(began), killed)
+	}()
 	for _, p := range ps {
 		p.Signal(syscall.SIGTERM)
 	}
@@ -160,6 +165,7 @@ wait:
 		select {
 		case <-p.Done():
 		default:
+			killed = true
 			p.Signal(syscall.SIGKILL)
 		}
 		<-p.Done()
