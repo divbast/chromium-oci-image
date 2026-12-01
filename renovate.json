@@ -19,6 +19,31 @@
       "groupName": "DHI build packages",
       "commitMessagePrefix": "build:",
       "automerge": true
+    },
+    {
+      "description": "DHI's Playwright image is where Chromium comes from: the closure stage copies Debian's chromium packages out of it. A new tag, or a rebuild of the pinned one under a new digest, can bring a new Chromium, and merges once every check passes: the sandbox, launcher and page checks of the acceptance suite are what hold one back. The image's own version tag is not pinned here: the publish job reads it from the built image, with divbast-chromium version.",
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["dhi.io/playwright"],
+      "labels": ["chromium"],
+      "commitMessagePrefix": "chromium:",
+      "automerge": true
+    },
+    {
+      "description": "dhi.io/static, the runtime, names its tags by date, as 20250419-glibc-debian13, and docker versioning reads the date as the major version, so a newer dated tag is a major increment in the thousands. Renovate's default maxMajorIncrement of 500 would skip it without a word, and the runtime's glibc, CA certificates and time zones would stay on the old tag once Docker stops rebuilding it. 0 lifts the limit for this image alone, so a new dated tag on the same line, -glibc-debian13, arrives as a pull request like any other update.",
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["dhi.io/static"],
+      "maxMajorIncrement": 0
+    },
+    {
+      "description": "chromium-seccomp.json is Docker's default seccomp profile as divbast/ci pins it, with the syscalls Chromium's sandbox needs added, so it moves with the pin of divbast/ci, in the same pull request. Renovate's clone has no .ci, which the profile is written from, so go run ./cmd/divbast-ci-checkout first checks divbast/ci out into .ci at the commit the moved workflows call, as just ci-checkout does, then go run ./cmd/divbast-seccomp-profile writes the profile from it; ci's Renovate allows both. Only the profile is committed: .ci is ignored by git. A new copy of Docker's profile in ci then changes the profile here, and the acceptance suite runs Chromium under it before the pull request merges.",
+      "matchManagers": ["github-actions"],
+      "matchPackageNames": ["divbast/ci"],
+      "postUpgradeTasks": {
+        "commands": ["go run ./cmd/divbast-ci-checkout", "go run ./cmd/divbast-seccomp-profile"],
+        "fileFilters": ["chromium-seccomp.json"],
+        "executionMode": "branch",
+        "installTools": { "golang": {} }
+      }
     }
   ]
 }

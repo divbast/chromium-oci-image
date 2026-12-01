@@ -115,7 +115,8 @@ unsandboxed.
 
 The file is generated: `go run ./cmd/divbast-seccomp-profile` writes it
 from the copy of Docker's default profile that divbast/ci pins, so it
-moves when that pin moves, and `just lint` fails when it is out of date.
+moves when that pin moves, in the same Renovate pull request, and
+`just lint` fails when it is out of date.
 
 ## Tests
 

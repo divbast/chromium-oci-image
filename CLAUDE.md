@@ -74,7 +74,12 @@ this project's one record of LLM involvement.
   Docker's default profile in `.ci`, at the commit the workflows pin,
   after checking that copy's sha256 against the one divbast/ci pins
   beside it; `-check`, which `just lint` runs, fails when the file is not
-  what it would write. Its test also has divbast/ci's contract check the
+  what it would write. Renovate's pull request that moves the pin of
+  divbast/ci rewrites it: its clone has no `.ci`, so
+  `go run ./cmd/divbast-ci-checkout` first checks divbast/ci out there at
+  the new pin, as `just ci-checkout` does, and the generator runs after
+  it; ci's Renovate allows both commands, and only the profile is
+  committed. Its test also has divbast/ci's contract check the
   profile as it checks a declared one. Each syscall the profile adds must
   be one of `contract.AllowedSeccompAdditions`. The contract allows five
   (`clone`, `clone3`, `unshare`, `setns`, `chroot`); this profile adds
@@ -210,6 +215,8 @@ the server's Popen, each other `execl` shape with it, and has
   TestSandboxUnderProfile ./test/acceptance/`
 - `just lint`: every lint gate, and `divbast-seccomp-profile -check`.
   Needs Docker logged in to dhi.io, for `docker build --check`
+- `go run ./cmd/divbast-ci-checkout`: what `just ci-checkout` does, in
+  Go, for Renovate's clone, where just is not installed
 - `go run ./cmd/divbast-seccomp-profile`: `chromium-seccomp.json` again,
   from `.ci`'s copy of Docker's default profile
 - `just archive`, `just scan`: the image as an OCI archive, then
