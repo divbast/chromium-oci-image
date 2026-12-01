@@ -51,7 +51,9 @@ type Resolver interface {
 // Restricted, unless the operator allows those. With an upstream proxy it
 // checks only the proxy's own address under the same rule, then hands
 // the target to that proxy as given, a name unresolved, for the proxy to
-// decide on. Each failure is one log line naming the host alone.
+// decide on; a target its Bypass list names it connects to itself, under
+// the same check as without a proxy. Each failure is one log line naming
+// the host alone.
 //
 // Set the exported fields before Listen.
 type Filter struct {
@@ -65,6 +67,11 @@ type Filter struct {
 	TLSConfig *tls.Config
 	// Logf writes one log line. nil means log.Printf.
 	Logf func(format string, args ...any)
+	// Bypass names the targets that go direct rather than through the
+	// upstream proxy, checked as any direct connection is. nil sends
+	// every target to the upstream proxy. Without an upstream proxy it
+	// changes nothing.
+	Bypass *Bypass
 
 	allow     bool
 	upstream  *url.URL // nil: direct
@@ -181,6 +188,8 @@ func (f *Filter) serve(ctx context.Context, c net.Conn) {
 		return
 	}
 	plain := req.Method != http.MethodConnect
+	// viaHTTP is a request that goes to an HTTP or HTTPS upstream proxy
+	viaHTTP := f.upstream != nil && f.upstream.Scheme != "socks5" && !f.bypassed(host, port)
 	octx, cancel := context.WithTimeout(ctx, openTimeout)
 	up, status := f.open(octx, host, port, plain)
 	cancel()
@@ -211,7 +220,7 @@ func (f *Filter) serve(ctx context.Context, c net.Conn) {
 	// on a new connection and is checked afresh
 	removeHopHeaders(req.Header)
 	req.Close = true
-	if f.upstream != nil && f.upstream.Scheme != "socks5" {
+	if viaHTTP {
 		if f.Credentials != nil {
 			req.Header.Set("Proxy-Authorization", basicAuth(f.Credentials))
 		}
@@ -220,7 +229,7 @@ func (f *Filter) serve(ctx context.Context, c net.Conn) {
 		err = req.Write(up)
 	}
 	if err != nil {
-		if f.upstream != nil && f.upstream.Scheme != "socks5" {
+		if viaHTTP {
 			f.logf("divbast-chromium: could not reach %s through the proxy %s: the connection to the proxy failed", host, f.proxyHost)
 		} else {
 			f.logf("divbast-chromium: could not reach %s: the connection failed", host)
@@ -235,6 +244,12 @@ func (f *Filter) serve(ctx context.Context, c net.Conn) {
 		_ = up.Close()
 	}()
 	_, _ = io.Copy(c, w.reader(up))
+}
+
+// bypassed reports whether a target goes direct, by the bypass list,
+// although there is an upstream proxy.
+func (f *Filter) bypassed(host string, port uint16) bool {
+	return f.upstream != nil && f.Bypass != nil && f.Bypass.Matches(host, port)
 }
 
 // target reads the host and port a request is for. Anything but CONNECT
@@ -294,7 +309,7 @@ func hostPort(h, p string) (host string, port uint16, why string) {
 // one. It returns the connection, or the status to answer the client
 // with.
 func (f *Filter) open(ctx context.Context, host string, port uint16, plain bool) (c net.Conn, status int) {
-	if f.upstream == nil {
+	if f.upstream == nil || f.bypassed(host, port) {
 		return f.dialChecked(ctx, host, port, false)
 	}
 	// With a chosen proxy, where its clients may go is the proxy's to
