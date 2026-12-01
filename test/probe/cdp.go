@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"slices"
@@ -22,9 +23,20 @@ const launcherURL = "ws://127.0.0.1:3000/"
 
 // Client styles: how each of the two clients changedetection.io uses
 // speaks CDP. Both use flattened sessions, with sessionId at the top of
-// each message. Playwright offers permessage-deflate and opens each page
-// in a browser context of its own; pyppeteer offers no extension and
-// opens pages in the default context.
+// each message.
+//
+// Playwright, as connect_over_cdp does, offers permessage-deflate with
+// no client context takeover; asks Browser.getVersion, then
+// Target.setAutoAttach with waitForDebuggerOnStart and flatten; opens
+// each page in a browser context of its own, sending <-loopback> before
+// any bypass list when the context has a proxy; attaches to each page
+// through the Target.attachedToTarget event the auto-attach sends; and
+// lets the page run with Runtime.runIfWaitingForDebugger once its
+// domains are on.
+//
+// pyppeteer offers no extension, turns target discovery on, opens pages
+// in the default context, and attaches to each with
+// Target.attachToTarget.
 const (
 	stylePlaywright = "playwright"
 	stylePyppeteer  = "pyppeteer"
@@ -82,19 +94,16 @@ func (e *handshakeError) Error() string {
 func dial(ctx context.Context, style, query string) (*client, error) {
 	opts := &websocket.DialOptions{CompressionMode: websocket.CompressionDisabled}
 	if style == stylePlaywright {
-		opts.CompressionMode = websocket.CompressionContextTakeover
+		opts.CompressionMode = websocket.CompressionNoContextTakeover
 	}
 	conn, resp, err := websocket.Dial(ctx, launcherURL+"?"+query, opts)
 	if err != nil {
 		if resp != nil {
 			he := &handshakeError{Status: resp.StatusCode, RetryAfter: resp.Header.Get("Retry-After")}
 			if resp.Body != nil {
-				var b strings.Builder
-				buf := make([]byte, 4096)
-				n, _ := resp.Body.Read(buf)
-				b.Write(buf[:n])
+				body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 				_ = resp.Body.Close()
-				he.Body = strings.TrimSpace(b.String())
+				he.Body = strings.TrimSpace(string(body))
 			}
 			if he.Status != http.StatusSwitchingProtocols {
 				return nil, he
@@ -113,8 +122,26 @@ func dial(ctx context.Context, style, query string) (*client, error) {
 	}
 	// The connection outlives the dial, so its reads do too
 	go c.read(context.WithoutCancel(ctx))
+	if style == stylePlaywright {
+		for _, m := range []struct {
+			method string
+			params any
+		}{
+			{"Browser.getVersion", nil},
+			{"Target.setAutoAttach", autoAttach},
+		} {
+			if _, err := c.Call(ctx, "", m.method, m.params); err != nil {
+				c.Close()
+				return nil, err
+			}
+		}
+	}
 	return c, nil
 }
+
+// autoAttach is Playwright's Target.setAutoAttach, on the browser and on
+// each page.
+var autoAttach = map[string]any{"autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true}
 
 // tokenQuery is the query that carries token, then extra, if any.
 func tokenQuery(token, extra string) string {
@@ -213,25 +240,26 @@ func (c *client) Mark() int {
 }
 
 // WaitEvent waits for an event at or past from that match says is the
-// one.
-func (c *client) WaitEvent(ctx context.Context, from int, match func(message) bool) error {
+// one, and returns it.
+func (c *client) WaitEvent(ctx context.Context, from int, match func(message) bool) (message, error) {
 	for {
 		c.mu.Lock()
-		if slices.ContainsFunc(c.events[from:], match) {
+		if i := slices.IndexFunc(c.events[from:], match); i >= 0 {
+			m := c.events[from+i]
 			c.mu.Unlock()
-			return nil
+			return m, nil
 		}
 		from = len(c.events)
 		changed, err := c.changed, c.readErr
 		c.mu.Unlock()
 		if err != nil {
-			return fmt.Errorf("%w: %w", errClosed, err)
+			return message{}, fmt.Errorf("%w: %w", errClosed, err)
 		}
 		select {
 		case <-changed:
 		case <-c.done:
 		case <-ctx.Done():
-			return ctx.Err()
+			return message{}, ctx.Err()
 		}
 	}
 }
@@ -267,19 +295,14 @@ type page struct {
 
 // NewPage opens a blank page as the client's style does, in the browser
 // context browserContext names ("" for the default one; Playwright makes
-// one of its own when it is ""), and attaches to it with a flattened
-// session.
+// one of its own when it is ""), on a flattened session.
 func (c *client) NewPage(ctx context.Context, browserContext string) (*page, error) {
 	if browserContext == "" && c.style == stylePlaywright {
-		res, err := c.Call(ctx, "", "Target.createBrowserContext", map[string]any{"disposeOnDetach": true})
+		id, err := c.NewContext(ctx, "", "")
 		if err != nil {
 			return nil, err
 		}
-		var r struct{ BrowserContextID string }
-		if err := json.Unmarshal(res, &r); err != nil {
-			return nil, err
-		}
-		browserContext = r.BrowserContextID
+		browserContext = id
 	}
 	if c.style == stylePyppeteer {
 		if _, err := c.Call(ctx, "", "Target.setDiscoverTargets", map[string]any{"discover": true}); err != nil {
@@ -290,6 +313,7 @@ func (c *client) NewPage(ctx context.Context, browserContext string) (*page, err
 	if browserContext != "" {
 		params["browserContextId"] = browserContext
 	}
+	mark := c.Mark()
 	res, err := c.Call(ctx, "", "Target.createTarget", params)
 	if err != nil {
 		return nil, err
@@ -299,16 +323,15 @@ func (c *client) NewPage(ctx context.Context, browserContext string) (*page, err
 	if err != nil {
 		return nil, err
 	}
-	res, err = c.Call(ctx, "", "Target.attachToTarget", map[string]any{"targetId": t.TargetID, "flatten": true})
+	p := &page{c: c, Target: t.TargetID}
+	if c.style == stylePlaywright {
+		err = p.attached(ctx, mark)
+	} else {
+		err = p.attach(ctx)
+	}
 	if err != nil {
 		return nil, err
 	}
-	var s struct{ SessionID string }
-	err = json.Unmarshal(res, &s)
-	if err != nil {
-		return nil, err
-	}
-	p := &page{c: c, Target: t.TargetID, Session: s.SessionID}
 	for _, m := range []string{"Page.enable", "Runtime.enable"} {
 		if _, err := c.Call(ctx, p.Session, m, nil); err != nil {
 			return nil, err
@@ -317,15 +340,78 @@ func (c *client) NewPage(ctx context.Context, browserContext string) (*page, err
 	if _, err := c.Call(ctx, p.Session, "Page.setLifecycleEventsEnabled", map[string]any{"enabled": true}); err != nil {
 		return nil, err
 	}
+	if c.style == stylePlaywright {
+		// As Playwright does, the page's own targets are auto-attached too,
+		// and only then is the page let run
+		if _, err := c.Call(ctx, p.Session, "Target.setAutoAttach", autoAttach); err != nil {
+			return nil, err
+		}
+		if _, err := c.Call(ctx, p.Session, "Runtime.runIfWaitingForDebugger", nil); err != nil {
+			return nil, err
+		}
+	}
 	return p, nil
 }
 
-// NewContext makes a browser context with proxy as its proxyServer, and
-// bypass, when not empty, as its proxyBypassList.
+// attach attaches to the page as pyppeteer does: with
+// Target.attachToTarget, flattened.
+func (p *page) attach(ctx context.Context) error {
+	res, err := p.c.Call(ctx, "", "Target.attachToTarget", map[string]any{"targetId": p.Target, "flatten": true})
+	if err != nil {
+		return err
+	}
+	var s struct{ SessionID string }
+	if err := json.Unmarshal(res, &s); err != nil {
+		return err
+	}
+	p.Session = s.SessionID
+	return nil
+}
+
+// attached takes the page's session as Playwright does: from the
+// Target.attachedToTarget event the browser's auto-attach sends, at or
+// past mark, which must find the page waiting for the debugger.
+func (p *page) attached(ctx context.Context, mark int) error {
+	m, err := p.c.WaitEvent(ctx, mark, func(m message) bool {
+		if m.SessionID != "" || m.Method != "Target.attachedToTarget" {
+			return false
+		}
+		var e struct {
+			TargetInfo struct{ TargetID string } `json:"targetInfo"`
+		}
+		return json.Unmarshal(m.Params, &e) == nil && e.TargetInfo.TargetID == p.Target
+	})
+	if err != nil {
+		return fmt.Errorf("Target.attachedToTarget for the new page: %w", err)
+	}
+	var e struct {
+		SessionID          string `json:"sessionId"`
+		WaitingForDebugger bool   `json:"waitingForDebugger"`
+	}
+	if err := json.Unmarshal(m.Params, &e); err != nil {
+		return err
+	}
+	if !e.WaitingForDebugger {
+		return errors.New("the auto-attached page is not waiting for the debugger")
+	}
+	p.Session = e.SessionID
+	return nil
+}
+
+// NewContext makes a browser context with proxy, when not empty, as its
+// proxyServer, and bypass, when not empty, as its proxyBypassList. A
+// Playwright client sends <-loopback> before bypass when there is a
+// proxy, as Playwright does, so that loopback goes to the proxy too.
 func (c *client) NewContext(ctx context.Context, proxy, bypass string) (string, error) {
-	params := map[string]any{"disposeOnDetach": true, "proxyServer": proxy}
-	if bypass != "" {
-		params["proxyBypassList"] = bypass
+	params := map[string]any{"disposeOnDetach": true}
+	if proxy != "" {
+		params["proxyServer"] = proxy
+		if c.style == stylePlaywright {
+			bypass = strings.TrimSuffix("<-loopback>,"+bypass, ",")
+		}
+		if bypass != "" {
+			params["proxyBypassList"] = bypass
+		}
 	}
 	res, err := c.Call(ctx, "", "Target.createBrowserContext", params)
 	if err != nil {
@@ -354,7 +440,7 @@ func (p *page) Goto(ctx context.Context, u string) (string, error) {
 	if r.ErrorText != "" {
 		return r.ErrorText, nil
 	}
-	err = p.c.WaitEvent(ctx, mark, func(m message) bool {
+	_, err = p.c.WaitEvent(ctx, mark, func(m message) bool {
 		if m.SessionID != p.Session || m.Method != "Page.lifecycleEvent" {
 			return false
 		}

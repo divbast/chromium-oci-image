@@ -32,8 +32,9 @@
 // its doc comment lists; handshake checks how the launcher answers one
 // connection URL; limits and churn run many connections at once;
 // leftovers checks what is left once sessions end; mkfile makes a file
-// in /tmp, waitfile waits for one, and fill fills /tmp. fixture serves the pages, and is the HTTP and SOCKS5 proxies,
-// the tests load through the launcher.
+// in /tmp, waitfile waits for one, and fill fills /tmp. fixture serves
+// the pages, and is the HTTP and SOCKS5 proxies, the tests load through
+// the launcher.
 package main
 
 import (

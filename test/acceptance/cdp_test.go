@@ -20,7 +20,9 @@ import (
 
 // TestPlaywrightStyleSession connects as Playwright's connect_over_cdp
 // does, offering permessage-deflate, which the launcher agrees, and
-// opening a page in a browser context of its own on a flattened session.
+// auto-attaching to targets: it opens a page in a browser context of its
+// own, takes its flattened session from Target.attachedToTarget, and
+// lets it run with Runtime.runIfWaitingForDebugger.
 // The page loads the fixture through the egress filter, a full-page
 // screenshot is as tall as the page, and the page evaluates JavaScript.
 // The browser runs headless, with no Xvfb.
@@ -29,6 +31,8 @@ func TestPlaywrightStyleSession(t *testing.T) {
 	l := launch(t, launchSpec{fixture: true})
 	l.session(t, "playwright", "-", "deflate:yes", "page", "headless",
 		"goto:"+l.fixtureURL("/"), "title:"+fixtureTitle, "shot")
+	// The line noBrowserStarted looks for is there when a browser starts
+	harness.Equal(harness.NewChecks(t), "the one browser wrote its DevTools line", 1, len(linesOf(t, l.c, devToolsLine)))
 }
 
 // TestPyppeteerStyleSession is the same as pyppeteer's connect does it:
@@ -49,7 +53,7 @@ func TestEveryRendererSandboxed(t *testing.T) {
 	t.Parallel()
 	l := launch(t, launchSpec{fixture: true})
 	l.session(t, "playwright", "-", "page", "goto:"+l.fixtureURL("/"),
-		"page", "goto:"+l.fixtureURL("/"), "title:"+fixtureTitle, "sandbox")
+		"page", "goto:"+l.fixtureURL("/"), "title:"+fixtureTitle, "sandbox:2")
 }
 
 // The handshake's answers, as the launcher writes them.
@@ -70,11 +74,17 @@ func tokenQuery(extra string) string {
 	return "token=" + url.QueryEscape(testToken) + "&" + extra
 }
 
-// noBrowserStarted checks the launcher started no browser: the probe
-// finds nothing a session leaves.
+// devToolsLine opens the line every Chromium the launcher starts writes
+// to the container's log, once it listens for DevTools; the boot check's
+// Chromium writes it too, but keeps its output out of the log.
+const devToolsLine = "DevTools listening on ws://127.0.0.1:"
+
+// noBrowserStarted checks the launcher started no browser: no Chromium
+// wrote its DevTools line to the log. A browser that started and stopped
+// again leaves no process or profile, but leaves that line.
 func (l *launched) noBrowserStarted(t *testing.T) {
 	t.Helper()
-	harness.RunAppRecords(t, l.p, "leftovers", "1")
+	harness.Equal(harness.NewChecks(t), "no browser started", 0, len(linesOf(t, l.c, devToolsLine)))
 }
 
 // TestOptionRefused connects with options off the allowed list: each is

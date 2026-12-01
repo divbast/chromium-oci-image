@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -26,8 +27,8 @@ import (
 const sessionWithin = 3 * time.Minute
 
 // endedWithin bounds the ended step's wait for the launcher to close the
-// connection.
-const endedWithin = 30 * time.Second
+// connection, and the gone step's for what a session leaves to go.
+const endedWithin = 60 * time.Second
 
 // privateTitle is the title of the private listener's page.
 const privateTitle = "divbast private page"
@@ -61,7 +62,9 @@ const (
 //	shot                a full-page screenshot is a PNG the page's height
 //	private:N|more      the private listener took N requests, or more
 //	                    than at the step before
-//	sandbox             every renderer is in both sandbox layers
+//	private-path:P      the private listener took a request for path P
+//	sandbox:N           at least N renderers run, and every one is in
+//	                    both sandbox layers
 //	headless            Chromium runs headless, with no Xvfb
 //	headful             Chromium runs on an Xvfb with no TCP listener,
 //	                    which refuses a client without its cookie
@@ -189,8 +192,16 @@ func (s *sessionRun) run(ctx context.Context, name, value string) bool {
 			out.Equal("requests reach the private listener", value, strconv.FormatInt(n, 10))
 		}
 		s.hits = n
+	case "private-path":
+		n := s.priv.pathHits(value)
+		out.Record(n > 0, "the private listener took a request for "+value, "at least 1", strconv.FormatInt(n, 10))
 	case "sandbox":
-		checkSandbox(out)
+		least, err := strconv.Atoi(value)
+		if err != nil || least < 1 {
+			out.Record(false, "step sandbox", "sandbox:N, N at least 1", value)
+			return false
+		}
+		checkSandbox(out, least)
 	case "headless":
 		checkHeadless(out)
 	case "headful":
@@ -266,7 +277,7 @@ func (s *sessionRun) crash(ctx context.Context) {
 	}
 	wctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	err := s.c.WaitEvent(wctx, mark, func(m message) bool {
+	_, err := s.c.WaitEvent(wctx, mark, func(m message) bool {
 		return m.SessionID == s.p.Session && m.Method == "Inspector.targetCrashed"
 	})
 	out.Record(err == nil, "the page reports its renderer crashed", "Inspector.targetCrashed", fmt.Sprint(err))
@@ -293,11 +304,21 @@ func waitFile(ctx context.Context, path string) error {
 }
 
 // private is the private listener: a page server on loopback that counts
-// the requests it takes.
+// the requests it takes, in all and by path.
 type private struct {
 	addr string
 	hits atomic.Int64
 	srv  *http.Server
+
+	mu     sync.Mutex
+	byPath map[string]int64
+}
+
+// pathHits is how many requests for path the listener took.
+func (p *private) pathHits(path string) int64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.byPath[path]
 }
 
 func startPrivate(ctx context.Context) (*private, error) {
@@ -306,9 +327,12 @@ func startPrivate(ctx context.Context) (*private, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := &private{addr: l.Addr().String()}
-	p.srv = &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	p := &private{addr: l.Addr().String(), byPath: make(map[string]int64)}
+	p.srv = &http.Server{ReadHeaderTimeout: 10 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p.hits.Add(1)
+		p.mu.Lock()
+		p.byPath[r.URL.Path]++
+		p.mu.Unlock()
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = fmt.Fprintf(w, "<!doctype html><title>%s</title>", privateTitle)
 	})}

@@ -94,17 +94,19 @@ func TestHealthFailureLines(t *testing.T) {
 	checks.True("the log says why", len(l.logLines(t, "refused a connection from 127.0.0.1: its browser could not be started: ")) == 1, "")
 }
 
-// TestTimeoutEndsSession connects with timeout=3000 and opens a page:
-// once 3 s have passed, the launcher closes the connection with a normal
+// TestTimeoutEndsSession connects with timeout=10000 and opens a page:
+// once 10 s have passed, the launcher closes the connection with a normal
 // close, 1000, whose reason names the timeout; its browser is stopped,
 // leaving no process and no profile, before the client closes its own
 // end; and the launcher logs it in one line.
 func TestTimeoutEndsSession(t *testing.T) {
 	t.Parallel()
 	l := launch(t, launchSpec{})
-	l.session(t, "playwright", "timeout=3000", "page",
-		"ended:1000|the connection's timeout of 3000 ms passed", "gone")
+	// Long enough that opening the page fits well inside it on a loaded
+	// host: the ended step waits up to a minute for the close
+	l.session(t, "playwright", "timeout=10000", "page",
+		"ended:1000|the connection's timeout of 10000 ms passed", "gone")
 	lines := l.logLines(t, "closed a connection from ")
 	harness.NewChecks(t).True("one log line says the timeout ended the connection",
-		len(lines) == 1 && anyHolds(lines, "its timeout of 3000 ms passed"), fmt.Sprintf("%q", lines))
+		len(lines) == 1 && anyHolds(lines, "its timeout of 10000 ms passed"), fmt.Sprintf("%q", lines))
 }

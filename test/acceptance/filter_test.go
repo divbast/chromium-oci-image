@@ -85,7 +85,7 @@ func TestAllowRestrictedLetsThrough(t *testing.T) {
 		"goto:"+l.fixtureURL("/redirect?to=http://"+private+"/"), "title:"+privateTitle,
 		"private:more",
 		"goto:"+l.fixtureURL("/sub?src=http://"+localhost+"/image.png"), "title:"+fixtureTitle,
-		"private:more",
+		"private:more", "private-path:/image.png",
 		// The private listener answers a proxy's request as it answers any
 		"context:http://"+private, "goto:http://site.example/", "title:"+privateTitle,
 		"private:more")
@@ -99,11 +99,40 @@ func proxiedTitle(kind, host string) string {
 	return "proxied by the " + kind + " proxy for " + host
 }
 
+// throughProxy loads, through a proxy of kind, a public name, a private
+// network's address, and loopback by address and by name: each goes to
+// the proxy, which answers it, and none reaches the private listener on
+// the browser's own loopback. Where loopback leads is the proxy's to
+// decide, from where it runs; the fixture's proxy answers every request
+// itself.
+func throughProxy(kind string) []string {
+	return []string{
+		"goto:http://site.example/", "title:" + proxiedTitle(kind, "site.example"),
+		"goto:http://" + privateNet + "/", "title:" + proxiedTitle(kind, privateNet),
+		"goto:http://" + private + "/", "title:" + proxiedTitle(kind, private),
+		"goto:http://localhost:" + privatePort + "/", "title:" + proxiedTitle(kind, "localhost:"+privatePort),
+		"private:0",
+	}
+}
+
+// tookLoopback checks the fixture's proxies logged loopback's requests,
+// by address and by name, as forwarded to them.
+func tookLoopback(t *testing.T, checks *harness.Checks, l *launched) {
+	t.Helper()
+	took := linesOf(t, l.fixtureC, "fixture: the ")
+	for _, want := range []string{
+		"the http proxy took GET 127.0.0.1:", "the http proxy took GET localhost:",
+		"the socks5 proxy took CONNECT 127.0.0.1:", "the socks5 proxy took CONNECT localhost:",
+	} {
+		checks.True("loopback is forwarded: "+want, anyHolds(took, want), fmt.Sprintf("%q", took))
+	}
+}
+
 // TestChainedProxyByURL names the fixture's HTTP proxy, then its SOCKS5
 // proxy, in the connection's URL: every page, a private network's
-// address among them, goes to that proxy, which answers it, and the
-// filter refuses nothing, since only the proxy's own address is its to
-// check.
+// address and loopback among them, goes to that proxy, which answers it,
+// and the filter refuses nothing, since only the proxy's own address is
+// its to check.
 func TestChainedProxyByURL(t *testing.T) {
 	t.Parallel()
 	l := launch(t, launchSpec{fixture: true})
@@ -111,36 +140,39 @@ func TestChainedProxyByURL(t *testing.T) {
 		{"http", "http://" + l.fixture + ":" + strconv.Itoa(httpProxyPort)},
 		{"socks5", "socks5://" + l.fixture + ":" + strconv.Itoa(socksPort)},
 	} {
-		l.session(t, "playwright", "--proxy-server="+url.QueryEscape(p.url), "page",
-			"goto:http://site.example/", "title:"+proxiedTitle(p.kind, "site.example"),
-			"goto:http://"+privateNet+"/", "title:"+proxiedTitle(p.kind, privateNet))
+		l.session(t, "playwright", "--proxy-server="+url.QueryEscape(p.url), append([]string{"page"}, throughProxy(p.kind)...)...)
 	}
 	checks := harness.NewChecks(t)
 	harness.Equal(checks, "the filter refuses nothing", 0, len(l.logLines(t, "refused a connection")))
 	took := linesOf(t, l.fixtureC, "fixture: the ")
 	checks.True("the HTTP proxy took the requests", anyHolds(took, "the http proxy took GET site.example"), fmt.Sprintf("%q", took))
 	checks.True("the SOCKS5 proxy took the requests", anyHolds(took, "the socks5 proxy took CONNECT site.example:80"), fmt.Sprintf("%q", took))
+	tookLoopback(t, checks, l)
 }
 
 // TestChainedProxyByCDP names the fixture's proxies as browser contexts'
-// proxyServer, as Playwright's new_context(proxy=...) does: each
-// context's pages go to its proxy. A context's proxyBypassList sends the
-// hosts it names past the proxy, straight to the egress filter, which
-// still checks them: the fixture loads direct, and loopback is refused.
+// proxyServer, as Playwright's new_context(proxy=...) does, with
+// <-loopback> first in the bypass list: each context's pages, a private
+// network's address and loopback among them, go to its proxy. A
+// context's proxyBypassList sends the hosts it names past the proxy,
+// straight to the egress filter, which still checks them: the fixture
+// loads direct, and loopback is refused.
 func TestChainedProxyByCDP(t *testing.T) {
 	t.Parallel()
 	l := launch(t, launchSpec{fixture: true})
 	httpProxy := "http://" + l.fixture + ":" + strconv.Itoa(httpProxyPort)
-	l.session(t, "playwright", "-",
-		"context:"+httpProxy, "goto:http://site.example/", "title:"+proxiedTitle("http", "site.example"),
-		"context:socks5://"+l.fixture+":"+strconv.Itoa(socksPort), "goto:http://site.example/", "title:"+proxiedTitle("socks5", "site.example"),
+	steps := append([]string{"context:" + httpProxy}, throughProxy("http")...)
+	steps = append(steps, "context:socks5://"+l.fixture+":"+strconv.Itoa(socksPort))
+	steps = append(steps, throughProxy("socks5")...)
+	l.session(t, "playwright", "-", append(steps,
 		"context:"+httpProxy+"|"+l.fixture+",localhost",
 		"goto:http://site.example/", "title:"+proxiedTitle("http", "site.example"),
 		"goto:"+l.fixtureURL("/"), "title:"+fixtureTitle,
 		"goto:http://localhost:"+privatePort+"/",
-		"private:0")
+		"private:0")...)
 	checks := harness.NewChecks(t)
 	checks.True("the bypassed loopback is refused by the filter", anyHolds(l.logLines(t, "refused a connection to "), refusedLine("localhost")), "")
+	tookLoopback(t, checks, l)
 	took := linesOf(t, l.fixtureC, "fixture: the ")
 	checks.True("the bypassed fixture is reached direct", anyHolds(took, "the page server took GET /"), fmt.Sprintf("%q", took))
 	checks.True("the HTTP proxy took the requests", anyHolds(took, "the http proxy took GET site.example"), fmt.Sprintf("%q", took))

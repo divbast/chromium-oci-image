@@ -136,36 +136,60 @@ func xvfbs() []proc {
 	return slices.DeleteFunc(procs(), func(p proc) bool { return len(p.argv) == 0 || p.argv[0] != xvfbBin })
 }
 
-// checkSandbox records, for every renderer, both of Chromium's sandbox
-// layers. The namespace sandbox: the renderer is in a PID namespace of its
+// checkSandbox records that at least least renderers run and, for each,
+// both of Chromium's sandbox layers. A renderer that ends while it is
+// read, as Chromium ends spare ones, is left out, and does not count. The namespace sandbox: the renderer is in a PID namespace of its
 // own, under the container's, so /proc/<pid>/status's NSpid names it
 // twice or more; and in a user namespace of its own, so its uid_map, read
 // from the container's, is not PID 1's. The seccomp-bpf sandbox: the
 // container's profile already filters every process, PID 1 included, so
 // a renderer is in seccomp mode 2 with more filters than PID 1 has.
-func checkSandbox(out *probekit.Output) {
-	rs := renderers()
-	out.Record(len(rs) > 0, "renderers run", "at least 1", strconv.Itoa(len(rs)))
+func checkSandbox(out *probekit.Output, least int) {
 	baseFilters, _ := statusField(1, "Seccomp_filters")
 	base, err := strconv.Atoi(baseFilters)
 	out.Record(err == nil && base >= 1, "PID 1 runs under the container's seccomp profile", "Seccomp_filters at least 1", baseFilters)
 	pid1Map, err := os.ReadFile("/proc/1/uid_map")
 	out.Record(err == nil, "PID 1's uid_map reads", "its uid_map", fmt.Sprint(err))
-	for _, r := range rs {
+	read := 0
+	for _, r := range renderers() {
+		st, ok := readSandbox(r.pid)
+		if !ok {
+			continue
+		}
+		read++
 		who := fmt.Sprintf("renderer %d", r.pid)
-		mode, _ := statusField(r.pid, "Seccomp")
-		out.Equal(who+" is in seccomp filter mode", "2", mode)
-		f, _ := statusField(r.pid, "Seccomp_filters")
-		n, err := strconv.Atoi(f)
+		out.Equal(who+" is in seccomp filter mode", "2", st.mode)
+		n, err := strconv.Atoi(st.filters)
 		out.Record(err == nil && n > base, who+" has seccomp-bpf filters of its own beside the container's",
-			fmt.Sprintf("more than PID 1's %d", base), f)
-		nspid, _ := statusField(r.pid, "NSpid")
-		out.Record(len(strings.Fields(nspid)) >= 2, who+" is in a PID namespace of its own", "two or more pids in NSpid", nspid)
-		m, err := os.ReadFile("/proc/" + strconv.Itoa(r.pid) + "/uid_map")
-		out.Record(err == nil && len(m) > 0 && !bytes.Equal(m, pid1Map), who+" is in a user namespace of its own",
+			fmt.Sprintf("more than PID 1's %d", base), st.filters)
+		out.Record(len(strings.Fields(st.nspid)) >= 2, who+" is in a PID namespace of its own", "two or more pids in NSpid", st.nspid)
+		out.Record(len(st.uidMap) > 0 && !bytes.Equal(st.uidMap, pid1Map), who+" is in a user namespace of its own",
 			"a uid_map other than PID 1's "+strings.Join(strings.Fields(string(pid1Map)), " "),
-			fmt.Sprintf("%s, %v", strings.Join(strings.Fields(string(m)), " "), err))
+			strings.Join(strings.Fields(string(st.uidMap)), " "))
 	}
+	out.Record(read >= least, "renderers run, each read whole", "at least "+strconv.Itoa(least), strconv.Itoa(read))
+}
+
+// sandboxState is what checkSandbox reads of one process.
+type sandboxState struct {
+	mode, filters, nspid string
+	uidMap               []byte
+}
+
+// readSandbox reads pid's sandbox state, and reports false when pid ended
+// before all of it was read.
+func readSandbox(pid int) (sandboxState, bool) {
+	var st sandboxState
+	var ok [3]bool
+	st.mode, ok[0] = statusField(pid, "Seccomp")
+	st.filters, ok[1] = statusField(pid, "Seccomp_filters")
+	st.nspid, ok[2] = statusField(pid, "NSpid")
+	m, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/uid_map")
+	st.uidMap = m
+	// Read again last: a pid whose status still reads was alive
+	// throughout what came before
+	_, alive := statusField(pid, "Pid")
+	return st, ok[0] && ok[1] && ok[2] && err == nil && alive
 }
 
 // checkHeadless records that the one browser runs headless, with no

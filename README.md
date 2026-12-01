@@ -140,8 +140,9 @@ see.
 
 - Connections:
   - `TestPlaywrightStyleSession` and `TestPyppeteerStyleSession`: a
-    client connects as Playwright does, with compression, or as
-    pyppeteer does, without it. It opens a page, loads a test page,
+    client connects as Playwright does, with compression, attaching to
+    each page as Playwright's connect_over_cdp does, or as pyppeteer
+    does, without compression. It opens a page, loads a test page,
     takes a screenshot of the whole page and runs JavaScript in it
   - `TestOptionRefused` and `TestBadValueRefused`: an option the
     launcher does not take, or a value out of range, is refused with
@@ -151,8 +152,8 @@ see.
     missing or wrong token is refused with 401, and no log line holds a
     token. A token file that ends in one `\r\n` works; a token with a
     stray `\r` stops the launcher at start, in one line
-  - `TestTimeoutEndsSession`: with `timeout=3000`, the launcher closes
-    the connection after 3 s with a normal close that names the
+  - `TestTimeoutEndsSession`: with `timeout=10000`, the launcher closes
+    the connection after 10 s with a normal close that names the
     timeout, stops its browser and logs one line
 - The sandbox and the display:
   - `TestEveryRendererSandboxed`: every renderer is in a process and a
