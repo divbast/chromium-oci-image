@@ -1,4 +1,24 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["github>divbast/renovate-config", "github>divbast/renovate-config:app"]
+  "extends": ["github>divbast/renovate-config", "github>divbast/renovate-config:app"],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "The packages the Containerfile's closure stage downloads for Xvfb and the fonts, each pinned name=version on a line of its own, to Docker Hardened Images' own build: from DHI's own Debian repository, the one that stage's apt reads alone, whose amd64 and arm64 indexes carry the same versions. DHI deletes a superseded build, so a pin left behind fails the build until this moves it.",
+      "managerFilePatterns": ["/^Containerfile$/"],
+      "matchStrings": [" (?<depName>[a-z0-9][a-z0-9.+-]*)=(?<currentValue>[0-9][^\\s=;]*) \\\\"],
+      "datasourceTemplate": "deb",
+      "registryUrlTemplate": "https://dhi.io/deb/debian/main?suite=trixie&components=main&binaryArch=amd64"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "The packages the closure stage downloads move together, in one pull request, and merge once every check passes.",
+      "matchManagers": ["custom.regex"],
+      "matchDatasources": ["deb"],
+      "groupName": "DHI build packages",
+      "commitMessagePrefix": "build:",
+      "automerge": true
+    }
+  ]
 }
