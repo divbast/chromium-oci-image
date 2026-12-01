@@ -106,14 +106,20 @@ launcher refuses to start without one, and refuses a token shorter than
 takes it as a value too, but a value can be read by anyone who can
 inspect the container. The file holds the token and nothing else; one
 newline at its end is allowed, and a stray carriage return or a
-byte-order mark stops the start. Make one with, for example:
+byte-order mark stops the start.
+
+Make one with, for example:
 
 ```bash
 mkdir -p secrets
 openssl rand -hex 32 > secrets/chromium-token
 ```
 
-The client then connects to `ws://chromium:3000/?token=<the token>`.
+The client connects to `ws://chromium:3000/?token=<the token>`. The
+changedetection.io image (not published yet) makes that address itself,
+from the same token file, named in its own `CHROMIUM_TOKEN_FILE`, and the
+browser's name and port, so both containers read one file and no address
+is written anywhere.
 
 **changedetection.io shows the token.** It writes the whole browser URL,
 token included, to its own log, and shows it to every user who is logged
@@ -195,10 +201,11 @@ WantedBy=default.target
 
 ### Compose, with changedetection.io
 
-divbast's changedetection.io image is to be published as
-`ghcr.io/divbast/changedetection`; it is not published yet, and its own
-README will give its settings in full. This shows how the two fit
-together:
+The changedetection.io image (not published yet) is to be published as
+`ghcr.io/divbast/changedetection`, and its own README will give its
+settings in full. Its service below is a sketch of how the two fit
+together: it reads the browser's token from the same secret, and finds
+the browser by the name `chromium` on port 3000.
 
 ```yaml
 services:
@@ -209,11 +216,13 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     environment:
-      # The browser, with the token from secrets/chromium-token
-      PLAYWRIGHT_DRIVER_URL: ws://chromium:3000/?token=<the token>
+      # The same token as the browser's, from the same secret: the image
+      # makes the browser's address from it
+      CHROMIUM_TOKEN_FILE: /run/secrets/chromium-token
       # To watch a page on your own network, uncomment this here and on
       # the chromium service below: both must allow it
       # ALLOW_IANA_RESTRICTED_ADDRESSES: "true"
+    secrets: [chromium-token]
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev
     volumes:
@@ -247,6 +256,7 @@ networks:
   internet: {}
 
 secrets:
+  # The token, which both services read
   chromium-token:
     file: ./secrets/chromium-token
 
@@ -255,13 +265,13 @@ volumes:
 ```
 
 - Compose mounts the secret's file as it is, at
-  `/run/secrets/chromium-token`, and does not change its owner or its
-  mode, so the file on the host must be readable by 65532: as root,
+  `/run/secrets/chromium-token`, in both containers, and does not change
+  its owner or its mode, so the file on the host must be readable by
+  65532, which both images run as: as root,
   `chown 65532:65532 secrets/chromium-token` and
   `chmod 0400 secrets/chromium-token`.
-- changedetection.io takes the browser's address only as one URL, so the
-  token is written in it, in the Compose file. Keep the file readable by
-  you alone. [The token](#the-token) says who else can see it.
+- No token is written in the Compose file. [The token](#the-token) says
+  who can still see it.
 - Port 3000 is not published: changedetection.io reaches the browser over
   the `browser` network, by the name `chromium`.
 - changedetection.io's `/tmp` size is given in its own README.
@@ -648,9 +658,9 @@ The other tests run the launcher, `divbast-chromium serve`, with the
 profile, and connect to it the way changedetection.io's two clients do.
 A second container serves the test pages, and acts as an HTTP proxy and
 a SOCKS5 proxy, and as one of each that wants a login. The two
-containers share a network with no route out. A small test program, run inside the launcher's container, speaks the
-Chrome DevTools Protocol and reads `/proc` for what only the inside can
-see.
+containers share a network with no route out. A small test program, run
+inside the launcher's container, speaks the Chrome DevTools Protocol and
+reads `/proc` for what only the inside can see.
 
 - Connections:
   - `TestPlaywrightStyleSession` and `TestPyppeteerStyleSession`: a
