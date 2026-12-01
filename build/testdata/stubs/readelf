@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: BSD-2-Clause
+# SPDX-FileCopyrightText: 2026 Aryan Ameri <github@aryan.ameri.coffee>
+
+# A stand-in for readelf, for prune.sh's own trace. -lW names the
+# loader. -d prints a NEEDED entry first, then far more than a pipe
+# holds, as readelf does for a large library, so a reader that stops at
+# the first match leaves it writing.
+case "$1" in
+-lW)
+	echo "      [Requesting program interpreter: /lib/ld-linux.so.2]"
+	;;
+-d)
+	echo " 0x0000000000000001 (NEEDED)             Shared library: [libfoo.so.1]"
+	# A pipe holds 64 KiB; this is 1 MiB more
+	for _ in $(seq 16384); do
+		echo " 0x000000000000000c (INIT)               0x1000 padding to fill the pipe"
+	done
+	;;
+*)
+	exit 2
+	;;
+esac

@@ -197,7 +197,8 @@ RUN cp -a /out/. /check/; \
     while IFS= read -r -d '' f; do \
         cmp -s -n 4 "/check/${f}" /tmp/elf || continue; \
         [[ "$(readelf -h "/check/${f}" | sed -n 's/^ *Machine: *//p')" == "${machine}" ]] || continue; \
-        readelf -d "/check/${f}" 2>/dev/null | grep -q '(NEEDED)' || continue; \
+        dynamic=$(readelf -d "/check/${f}" 2>/dev/null || true); \
+        [[ "${dynamic}" == *"(NEEDED)"* ]] || continue; \
         files=$((files + 1)); \
         if ! chroot /check /tmp/env LD_TRACE_LOADED_OBJECTS=1 "${interp}" "/${f}" >/tmp/list 2>&1; then \
             echo "/${f}: the loader failed on it" >>/tmp/missing; \

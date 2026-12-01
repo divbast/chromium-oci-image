@@ -71,13 +71,18 @@ done
 # trace CHECK FILE: the libraries FILE loads, by the runtime's own loader
 # in a chroot of CHECK.
 trace() {
-	local root="${1}" file="${2}" interp
+	local root="${1}" file="${2}" interp dynamic
 	cmp -s -n 4 "${root}${file}" <(printf '\177ELF') || return 0
 	interp=$(readelf -lW "${root}${file}" 2>/dev/null | sed -n 's/.*Requesting program interpreter: \(.*\)\]$/\1/p')
 	if [[ -z "${interp}" ]]; then
 		interp=$(readelf -lW "${root}/usr/lib/chromium/chromium" | sed -n 's/.*Requesting program interpreter: \(.*\)\]$/\1/p')
 	fi
-	readelf -d "${root}${file}" 2>/dev/null | grep -q '(NEEDED)' || return 0
+	# All of readelf's output is read before it is matched: grep -q at the
+	# end of a pipe stops at the first match, and under pipefail the
+	# readelf it leaves writing fails the pipeline, which would skip a
+	# file that needs libraries
+	dynamic=$(readelf -d "${root}${file}" 2>/dev/null || true)
+	[[ "${dynamic}" == *"(NEEDED)"* ]] || return 0
 	chroot "${root}" /tmp/env LD_TRACE_LOADED_OBJECTS=1 "${interp}" "${file}" |
 		sed -n -e 's/.*=> \(\/[^ ]*\) (0x.*/\1/p' -e 's/^\t*\([^ ]*\) => not found.*/\1 not found/p'
 }

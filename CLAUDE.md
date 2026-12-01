@@ -155,7 +155,12 @@ Docker's signature on each before anything is built:
 `check-execl.sh` are build-stage checks under "Code quality"'s rules: `build/closure_test.go`
 and `build/prune_test.go` run the first two against fixture trees,
 `prune.sh` through a stub loader, `build/testdata/trace.sh`, and see each
-way each can fail fail. `build/xkbexec_test.go` runs the command parser
+way each can fail fail; one also runs `prune.sh`'s own trace through stub
+`readelf` and `chroot` (`build/testdata/stubs/`), with far more output
+after a NEEDED entry than a pipe holds. A check never matches with
+`grep -q` or `head` at the end of a pipe: under `pipefail`, the writer
+they stop reading from fails the pipeline at random, so the output is
+read whole first. `build/xkbexec_test.go` runs the command parser
 on the server's command and on each shape it must refuse, and, on Linux,
 `build/xkbexec_linux_test.go` preloads the library into a stand-in for
 the server's Popen, each other `execl` shape with it, and has

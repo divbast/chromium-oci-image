@@ -204,6 +204,38 @@ func TestPruneFails(t *testing.T) {
 	}
 }
 
+// TestPruneReadsAllOfReadelf runs prune.sh's own trace, through a
+// stand-in readelf that writes far more than a pipe holds after a file's
+// NEEDED entry, and a stand-in chroot. A check that stopped reading at
+// the first match would leave readelf to die writing, the pipeline would
+// fail under pipefail, and the file, taken for one that needs nothing,
+// would keep none of its libraries.
+func TestPruneReadsAllOfReadelf(t *testing.T) {
+	t.Parallel()
+	img := layout(t)
+	// app alone is an ELF file
+	write(t, filepath.Join(img.check, "usr", "bin", "app"), "\x7fELF app")
+	stubs, err := filepath.Abs(filepath.Join("testdata", "stubs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		cmd := exec.CommandContext(t.Context(), "./prune.sh", img.check, img.out, img.lists, "app") //nolint:gosec // G204: the script is this package's own, and the arguments the test's
+		cmd.Env = []string{"PATH=" + stubs + string(os.PathListSeparator) + os.Getenv("PATH")}
+		var stdout, stderr strings.Builder
+		cmd.Stdout, cmd.Stderr = &stdout, &stderr
+		if err := cmd.Run(); err != nil {
+			t.Fatalf("prune.sh: %v\n%s", err, stderr.String())
+		}
+		if !strings.Contains(stdout.String(), "keep libfoo1\n") {
+			t.Fatalf("app's library was not kept:\n%s", stdout.String())
+		}
+		// A second run would find libfoo gone, so the next starts afresh
+		img = layout(t)
+		write(t, filepath.Join(img.check, "usr", "bin", "app"), "\x7fELF app")
+	}
+}
+
 // TestPruneUsage refuses too few arguments, a -x with no file, and a run
 // with no package.
 func TestPruneUsage(t *testing.T) {
