@@ -229,10 +229,10 @@ RUN cp -a /out/. /check/; \
 
 # divbast-chromium, the image's PID 1, from this repository's Go code,
 # static, with the seccomp profile built into it, so that its
-# seccomp-profile command needs no file. go.mod's replace names ./.ci,
-# which the build context leaves out: the launcher imports nothing from
-# divbast/ci, so Go never looks for it. Its one module from outside,
-# coder/websocket, is fetched by go.sum's hash.
+# seccomp-profile command needs no file. The root module is the
+# launcher's alone, and requires nothing from divbast/ci: the code that
+# does is the test module's, which the build never reads. Its one module
+# from outside, coder/websocket, is fetched by go.sum's hash.
 FROM toolchain AS launcher
 WORKDIR /src
 COPY go.mod go.sum seccomp.go chromium-seccomp.json ./

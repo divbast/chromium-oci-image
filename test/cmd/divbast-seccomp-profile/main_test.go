@@ -15,7 +15,7 @@ import (
 )
 
 // repoRoot is the repository's root, from this package's directory.
-const repoRoot = "../.."
+const repoRoot = "../../.."
 
 // TestProfileIsCurrent holds chromium-seccomp.json to what the command
 // writes from the copy of Docker's default profile in .ci.
@@ -124,7 +124,7 @@ func TestRun(t *testing.T) {
 	stale := bytes.Replace(read(t, filepath.Join(dir, profileFile)), []byte(`"chroot"`), []byte(`"chown"`), 1)
 	write(t, filepath.Join(dir, profileFile), stale)
 	stderr.Reset()
-	if code := run([]string{"-C", dir, "-check"}, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "go run ./cmd/"+name) {
+	if code := run([]string{"-C", dir, "-check"}, &stdout, &stderr); code != 1 || !strings.Contains(stderr.String(), "go -C test run ./cmd/"+name) {
 		t.Errorf("-check on a stale profile: exit %d, %q", code, stderr.String())
 	}
 

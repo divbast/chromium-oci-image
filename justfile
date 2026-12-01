@@ -3,6 +3,10 @@
 
 set shell := ["mise", "exec", "--", "bash", "-euo", "pipefail", "-c"]
 
+# go-lint, go-test and acceptance below replace the ones divbast/ci's
+# recipes define
+set allow-duplicate-recipes := true
+
 # The image's name, without its registry: everything below is named from it
 APP := "chromium"
 
@@ -67,7 +71,46 @@ lint:
 # from the copy of Docker's default profile in .ci, the one the workflows'
 # pin of divbast/ci carries
 seccomp-check:
-    go run ./cmd/divbast-seccomp-profile -check
+    go -C test run ./cmd/divbast-seccomp-profile -check
+
+# Two Go modules: the root, the launcher's, which needs nothing from
+# divbast/ci, and test, the acceptance suite, its probe and the profile's
+# generator, which import ci through a replace of ../.ci. Renovate's
+# clone has no .ci, so it updates the root module alone, and modsync
+# gives test the root's version and go.sum lines of each module both
+# require. The recipes below are divbast/ci's go-lint, go-test and
+# acceptance, run in both modules, or in test; .ci is named as a path
+# rather than by ci's ci_dir, so the justfile parses before .ci exists.
+
+# Every Go gate but the tests, in both modules, and the two modules in step
+go-lint:
+    go run ./cmd/modsync -check
+    go build ./...
+    go vet ./...
+    go fix -diff ./...
+    go mod tidy -diff
+    golangci-lint fmt -c .ci/go/golangci.yml --diff ./...
+    golangci-lint run -c .ci/go/golangci.yml ./...
+    go -C test build ./...
+    go -C test vet ./...
+    go -C test fix -diff ./...
+    go -C test mod tidy -diff
+    cd test && golangci-lint fmt -c ../.ci/go/golangci.yml --diff ./...
+    cd test && golangci-lint run -c ../.ci/go/golangci.yml ./...
+
+# The tests of both modules, under the race detector
+go-test:
+    go test -race -count=1 ./...
+    go -C test test -race -count=1 ./...
+
+# acceptance is divbast/ci's recipe, run from the test module. ci-tools
+# runs first every time, so the tool is the one this checkout of ci
+# builds; pipefail keeps go test's exit status through divbast-testcount.
+
+# Run the acceptance suite against the image
+acceptance:
+    {{ just_executable() }} ci-tools
+    set -o pipefail; ENGINE={{ ENGINE }} IMAGE={{ IMAGE }} go -C test test -json -count=1 -timeout 90m ./acceptance/... | .ci/bin/divbast-testcount
 
 # Every gate. Run before committing
 ci:

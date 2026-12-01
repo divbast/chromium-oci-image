@@ -20,7 +20,7 @@ import (
 // probePackage is the suite's own probe, which the harness builds and
 // mounts in each container: the CDP client, the fixture and the checks
 // made from inside the launcher's container.
-const probePackage = "./test/probe"
+const probePackage = "./probe"
 
 // The fixture's ports, as the probe's fixture listens.
 const (

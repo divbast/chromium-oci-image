@@ -1,6 +1,8 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["github>divbast/renovate-config", "github>divbast/renovate-config:app"],
+  "description": "ignorePaths replaces the presets' list, since Renovate does not merge the option, so it is that list with test/ added. test/go.mod replaces github.com/divbast/ci with ../.ci, the checkout just setup makes, which Renovate's clone lacks, so Go cannot load the module there and Renovate leaves it alone. It follows the root module instead: after each Go update of the root module, go run ./cmd/modsync gives it the root's version and go.sum lines of each module both require, as the rule below says.",
+  "ignorePaths": ["**/node_modules/**", "**/bower_components/**", "**/vendor/**", "**/examples/**", "**/__tests__/**", "**/__fixtures__/**", "**/.mise/locks/**", "**/.config/mise/locks/**", "test/**"],
   "customManagers": [
     {
       "customType": "regex",
@@ -35,12 +37,24 @@
       "maxMajorIncrement": 0
     },
     {
-      "description": "chromium-seccomp.json is Docker's default seccomp profile as divbast/ci pins it, with the syscalls Chromium's sandbox needs added, so it moves with the pin of divbast/ci, in the same pull request. Renovate's clone has no .ci, which the profile is written from, so go run ./cmd/divbast-ci-checkout first checks divbast/ci out into .ci at the commit the moved workflows call, as just ci-checkout does, then go run ./cmd/divbast-seccomp-profile writes the profile from it; ci's Renovate allows both. Only the profile is committed: .ci is ignored by git. A new copy of Docker's profile in ci then changes the profile here, and the acceptance suite runs Chromium under it before the pull request merges.",
+      "description": "chromium-seccomp.json is Docker's default seccomp profile as divbast/ci pins it, with the syscalls Chromium's sandbox needs added, so it moves with the pin of divbast/ci, in the same pull request. Renovate's clone has no .ci, which the profile is written from, so go run ./cmd/divbast-ci-checkout first checks divbast/ci out into .ci at the commit the moved workflows call, as just ci-checkout does, then go -C test run ./cmd/divbast-seccomp-profile, the generator, which lives in the test module since it imports ci's contract, writes the profile from it; ci's Renovate allows both. Only the profile is committed: .ci is ignored by git. A new copy of Docker's profile in ci then changes the profile here, and the acceptance suite runs Chromium under it before the pull request merges.",
       "matchManagers": ["github-actions"],
       "matchPackageNames": ["divbast/ci"],
       "postUpgradeTasks": {
-        "commands": ["go run ./cmd/divbast-ci-checkout", "go run ./cmd/divbast-seccomp-profile"],
+        "commands": ["go run ./cmd/divbast-ci-checkout", "go -C test run ./cmd/divbast-seccomp-profile"],
         "fileFilters": ["chromium-seccomp.json"],
+        "executionMode": "branch",
+        "installTools": { "golang": {} }
+      }
+    },
+    {
+      "description": "The test module follows the root module: after a Go update of the root module, go mod tidy runs, then go run ./cmd/modsync gives test/go.mod the root's version, and test/go.sum the root go.sum's lines, of each module both require, and the pull request commits them with the update. modsync reads the four files and runs go mod edit alone, with no network and no checkout of divbast/ci, which ci's Renovate allows, and runs once for a branch however many updates it holds.",
+      "matchManagers": ["gomod"],
+      "matchFileNames": ["go.mod"],
+      "postUpdateOptions": ["gomodTidy"],
+      "postUpgradeTasks": {
+        "commands": ["go run ./cmd/modsync"],
+        "fileFilters": ["test/go.mod", "test/go.sum"],
         "executionMode": "branch",
         "installTools": { "golang": {} }
       }

@@ -113,10 +113,10 @@ under Docker's default filter it says `No usable sandbox`, and under
 rootless Podman's it stops on `chroot`. It never falls back to running
 unsandboxed.
 
-The file is generated: `go run ./cmd/divbast-seccomp-profile` writes it
-from the copy of Docker's default profile that divbast/ci pins, so it
-moves when that pin moves, in the same Renovate pull request, and
-`just lint` fails when it is out of date.
+The file is generated: `go -C test run ./cmd/divbast-seccomp-profile`
+writes it from the copy of Docker's default profile that divbast/ci
+pins, so it moves when that pin moves, in the same Renovate pull
+request, and `just lint` fails when it is out of date.
 
 ## Tests
 
