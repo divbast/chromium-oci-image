@@ -32,8 +32,7 @@ const (
 	// proxy's handshake may take, together.
 	openTimeout = 30 * time.Second
 	// idleTimeout is how long a tunnel or a response may pass no data,
-	// either way, before the filter closes it. It is a first value, to be
-	// confirmed by measurement.
+	// either way, before the filter closes it.
 	idleTimeout = 5 * time.Minute
 	// maxHeaderBytes is the most a request's head may take, as
 	// net/http's default.

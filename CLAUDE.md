@@ -60,6 +60,14 @@ this project's one record of LLM involvement.
 | Writable | `/tmp` alone. No volume |
 | Shell, package manager | **none** |
 | `HOME` | under `/tmp`: Chromium's crash handler keeps its database there, and Chromium stops at start when it cannot |
+| Port | **3000**, CDP over a websocket, on every address, with `token=` |
+| Status endpoint | **127.0.0.1:3001**, loopback alone, for `divbast-chromium health`; nothing else listens |
+| Token | `CHROMIUM_TOKEN_FILE` or `CHROMIUM_TOKEN`, **at least 32 characters**, required |
+| Stop | SIGTERM or SIGINT: every connection closed, every Chromium stopped, exit 0, within **8 s** |
+| Browser grace | **3 s** after SIGTERM, for Chromium and its Xvfb together, then SIGKILL to both groups |
+| Egress idle timeout | a tunnel or response through the filter that passes no data either way for **5 min** is closed |
+| Limits | `MAX_CONCURRENT_CHROME_PROCESSES` 10, `CONNECTION_QUEUE_TIMEOUT` 120 s, `CHROME_START_TIMEOUT` 25 s; **64** browser contexts with a proxy per connection; `timeout=` up to **1 h**; a window up to **16384 × 16384** |
+| Chromium's disk cache | **32 MiB** (`--disk-cache-size=33554432`), in the profile on `/tmp` |
 
 - **Chromium never runs without its sandbox.** Under an engine's default
   filter it stops at start: under Docker's with `No usable sandbox`, since
@@ -101,10 +109,49 @@ this project's one record of LLM involvement.
   network with no route out, and fails on any connection the filter
   could not make; `TestIdleSessionStaysQuietThroughProxy` does the same
   with a proxy in the URL, and fails on any connection that reaches it
+- **The token is visible to changedetection.io's users, by decision.**
+  changedetection.io writes the whole browser URL, token included, to
+  its log and shows it on its settings pages; upstream is not patched.
+  The README says so, and to keep the browser on a network only the app
+  shares. Never claim the token guards against the app's own users
+- **Chromium's own output passes through to the log, by decision.** Its
+  lines can hold page addresses, and the README warns of it. The
+  launcher's own lines name a host at most, never a path, query or token
+- **Component updates stay off, by decision.** CRLSet and the other
+  component-delivered lists are as fresh as the Chromium package, and
+  move with the image; the README says so
+- **A proxy that asks for a login does not work yet.** The filter strips
+  `Proxy-Authorization` from what Chromium sends and sets none of its
+  own (`Filter.Credentials` is never set), so a proxy's 407 fails the
+  request, as the README says. Change that README line with the code
 - **Nothing may add a shell or a package manager to the final image.** The
   runtime is DHI's static image with glibc, and Chromium's packages bring
   no shell; the patching of what they do bring moves to the images'
   rebuilds, which only Renovate collects
+
+## Measured facts
+
+Measured on arm64 (Apple Silicon, OrbStack) under Docker 29.8 and
+rootless Podman 5.7, by a throwaway test, on a fixture page of eight
+1600×2000 noise PNGs (about 16,000 px tall) with two full-page
+screenshots, `/tmp` sampled every 10 ms with `statfs`. amd64 is still to
+be measured, in CI.
+
+- **Image**: 658,840,676 bytes unpacked (628 MiB); about 307–312 MiB
+  compressed
+- **`/tmp` peak, 10 sessions at once, with the 32 MiB cache cap**:
+  pyppeteer style (default context, disk cache on `/tmp`) 755.7 MiB
+  headless, **845.8 MiB headful**; Playwright style (a context of its
+  own, cache in memory) 21.4 MiB headless, 111.4 MiB headful. One
+  session: 75.6 / 84.6 MiB and 2.1 / 11.1 MiB. Without the cap,
+  pyppeteer's 10-session peak was 1,579 MiB, and ten filled a 256 MiB
+  `/tmp`. 2 GiB is about twice the capped peak
+- **Stop**: SIGTERM to exit with 10 sessions open, 0.59–0.84 s; with
+  one, 0.14–0.22 s. The longest single browser stop, 115 ms; SIGKILL
+  never needed
+- **Memory**: one heavy session peaked at about 1.0–1.1 GB anonymous
+  plus 0.4–0.5 GB shared memory (memfd, not on `/tmp`); ten at once at
+  about 14 GB in the container's cgroup
 
 ## How the image is built
 

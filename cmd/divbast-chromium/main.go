@@ -47,8 +47,7 @@ import (
 )
 
 // The launcher's ports: the app's, on every address, and the status
-// endpoint's, on loopback alone. The status port is a first value, to be
-// confirmed.
+// endpoint's, on loopback alone, the port next to the app's.
 const (
 	appPort    = 3000
 	statusPort = 3001

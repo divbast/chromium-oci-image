@@ -6,15 +6,543 @@
 Debian's Chromium in a container image that runs with no Linux
 capabilities, no new privileges, a read-only root filesystem and a
 non-root user, and still keeps both of Chromium's sandbox layers. Other
-divbast images, such as changedetection.io, are to connect to it over the
-Chrome DevTools Protocol.
+programs, such as changedetection.io, connect to it over the Chrome
+DevTools Protocol, as they connect to sockpuppetbrowser.
 
-The image is to be published as `ghcr.io/divbast/chromium`. It is not
-published yet. Its launcher, `divbast-chromium`, serves DevTools
-connections on port 3000 and starts one sandboxed Chromium for each. It
-needs the seccomp profile `chromium-seccomp.json`, which
-`divbast-chromium seccomp-profile` prints; without it, the launcher
-stops at start and says so in one line.
+The image is to be published as `ghcr.io/divbast/chromium`; it is not
+published yet. Its program, `divbast-chromium`, takes DevTools
+connections on port 3000 and starts one sandboxed Chromium for each
+connection, which it stops when the connection ends. The image needs a
+seccomp profile of its own, `chromium-seccomp.json`. Without it, the
+image stops at start and says so in one line.
+
+## Container Features
+
+| Property | Value |
+|---|---|
+| Capabilities | none (`--cap-drop ALL`) |
+| Privileges | no new ones (`--security-opt no-new-privileges`) |
+| Seccomp | the image's own profile, `chromium-seccomp.json`, which you must pass; see [The seccomp profile](#the-seccomp-profile) |
+| Root filesystem | read-only |
+| User | uid/gid 65532 (`nonroot`) |
+| Port | 3000, Chrome DevTools Protocol connections over a websocket, with a token |
+| Status endpoint | 127.0.0.1:3001, inside the container alone, for the health check; never publish it |
+| tmpfs required | `/tmp`, 2 GiB, which nothing can run from (`--tmpfs /tmp:rw,noexec,nosuid,nodev,size=2g`) |
+| Volumes | none |
+| Processes | PID 1, `divbast-chromium serve`, and one Chromium for each open connection, with an Xvfb beside it when the connection asks for a window |
+| Shell in image | none |
+| Package manager | none |
+| Outbound network | only what a client's pages ask for, through the image's own filter; Chromium sends nothing on its own |
+| Healthy | the shipped probe, `divbast-chromium health`: the launcher answers, and its last Chromium start worked |
+| Stopping | on SIGTERM, it closes every connection, stops every Chromium and exits 0, within 8 seconds |
+
+The numbers a connection meets:
+
+| Limit | Value |
+|---|---|
+| Browsers at once | `MAX_CONCURRENT_CHROME_PROCESSES`, 10 unless you set it |
+| Wait for a free browser | `CONNECTION_QUEUE_TIMEOUT`, 120 seconds unless you set it |
+| Time to start a browser | `CHROME_START_TIMEOUT`, 25 seconds unless you set it |
+| A connection's own time limit | `timeout=` in its URL, up to 1 hour |
+| Browser contexts with a proxy of their own | 64 for one connection |
+| Window size | up to 16384 × 16384 pixels |
+| A request through the filter that passes no data | closed after 5 minutes |
+| A browser's time to stop | 3 seconds after SIGTERM, for Chromium and its Xvfb together, then they are killed |
+
+## Running
+
+Pull `ghcr.io/divbast/chromium:latest`, which follows the newest Chromium
+in Docker Hardened Images' Playwright image, or a tag that names one
+Chromium version, such as `:156.0.8078.114`. To build it yourself:
+`docker login dhi.io`, since every image the build starts from is Docker
+Hardened, then `just setup`, then `just build`, which tags it
+`localhost/chromium:dev`.
+
+Every example below:
+
+- passes the seccomp profile, `chromium-seccomp.json`, from the folder it
+  runs in;
+- gives the token as a file, from the engine's secrets, and never on a
+  command line;
+- gives `/tmp` 2 GiB, which nothing can run from;
+- runs read-only, as uid 65532, with no capabilities and no new
+  privileges;
+- does not publish port 3000 on the host. Only the program that uses the
+  browser needs to reach it, over a network the two share.
+
+### The seccomp profile
+
+Chromium's sandbox has two layers. The outer one puts each page's
+process in namespaces of its own, inside an empty directory; the inner
+one, seccomp-bpf, limits the system calls each of those processes can
+make. With no capabilities, the outer layer needs three system calls that
+the default seccomp filters of Docker and Podman refuse: `clone` with the
+namespace flags, `unshare` and `chroot`. So under those filters Chromium
+cannot start its sandbox, and it never runs without one.
+
+[`chromium-seccomp.json`](chromium-seccomp.json) is Docker's default
+profile with one rule added, which allows those three calls and nothing
+else. The image holds the same file. To get the copy that matches the
+image you run, print it from that image:
+
+```bash
+docker run --rm --entrypoint /usr/local/bin/divbast-chromium \
+  ghcr.io/divbast/chromium:latest seccomp-profile > chromium-seccomp.json
+```
+
+Print it again when you move to a new image: a new image can come with a
+new profile, when Docker's default profile changes. The host's kernel must
+also allow user namespaces, which the outer layer is made of.
+
+Without the profile, the image stops at start, with this line in its log:
+
+    divbast-chromium: Chromium's sandbox cannot start: run the container with --security-opt seccomp=chromium-seccomp.json (print it with: divbast-chromium seccomp-profile)
+
+### The token
+
+Every connection must carry the token, as `token=` in its URL. The
+launcher refuses to start without one, and refuses a token shorter than
+32 characters. Give it as a file, in `CHROMIUM_TOKEN_FILE`; `CHROMIUM_TOKEN`
+takes it as a value too, but a value can be read by anyone who can
+inspect the container. The file holds the token and nothing else; one
+newline at its end is allowed, and a stray carriage return or a
+byte-order mark stops the start. Make one with, for example:
+
+```bash
+mkdir -p secrets
+openssl rand -hex 32 > secrets/chromium-token
+```
+
+The client then connects to `ws://chromium:3000/?token=<the token>`.
+
+**changedetection.io shows the token.** It writes the whole browser URL,
+token included, to its own log, and shows it to every user who is logged
+in to it, on its settings pages. The token therefore keeps other programs
+on the network away from the browser, but not changedetection.io's own
+users, nor anyone who can read its log. Put the browser on a network that
+only changedetection.io shares, as the Compose example below does, and
+treat changedetection.io's log as holding the token.
+
+### Docker
+
+```bash
+docker network create --internal browser
+docker run -d --name chromium --network browser \
+  --cap-drop ALL --read-only \
+  --security-opt no-new-privileges \
+  --security-opt seccomp=chromium-seccomp.json \
+  --user 65532:65532 \
+  --tmpfs /tmp:rw,noexec,nosuid,nodev,size=2g \
+  -v "$PWD/secrets/chromium-token:/run/secrets/chromium-token:ro" \
+  -e CHROMIUM_TOKEN_FILE=/run/secrets/chromium-token \
+  ghcr.io/divbast/chromium:latest
+```
+
+`docker run` has no secrets outside Swarm, so the token file is mounted
+read-only, and must be readable by 65532: as root,
+`chown 65532:65532 secrets/chromium-token` and
+`chmod 0400 secrets/chromium-token`. An `--internal` network has no
+route out, so a browser on it can load only pages on that network. For
+pages on the internet, connect the container to a network that has a
+route out as well. Docker runs the image's `HEALTHCHECK` itself.
+
+### Podman
+
+```bash
+podman secret create chromium-token ./secrets/chromium-token
+podman run -d --name chromium \
+  --cap-drop ALL --read-only --read-only-tmpfs=false \
+  --security-opt no-new-privileges \
+  --security-opt seccomp=chromium-seccomp.json \
+  --user 65532:65532 \
+  --tmpfs /tmp:rw,noexec,nosuid,nodev,size=2g \
+  --secret chromium-token \
+  -e CHROMIUM_TOKEN_FILE=/run/secrets/chromium-token \
+  --health-cmd '["/usr/local/bin/divbast-chromium","health"]' \
+  ghcr.io/divbast/chromium:latest
+```
+
+Podman mounts the secret at `/run/secrets/chromium-token`.
+`--read-only-tmpfs=false` and `--health-cmd` are Podman's alone. Without
+the first, Podman mounts writable tmpfs of its own at `/run`, `/var/tmp`
+and elsewhere beside the read-only root. Without the second, Podman never
+runs the image's health check: Podman reads no `HEALTHCHECK` from an
+image published as an OCI index, as divbast's images are. Give it in exec
+form, as above, since the image has no shell to run a command given as
+one string.
+
+As a Quadlet, in `~/.config/containers/systemd/chromium.container`, with
+the profile in `~/.config/containers/chromium-seccomp.json`:
+
+```ini
+[Container]
+Image=ghcr.io/divbast/chromium:latest
+User=65532
+Group=65532
+DropCapability=ALL
+NoNewPrivileges=true
+SeccompProfile=%h/.config/containers/chromium-seccomp.json
+ReadOnly=true
+ReadOnlyTmpfs=false
+Tmpfs=/tmp:rw,noexec,nosuid,nodev,size=2g
+Secret=chromium-token
+Environment=CHROMIUM_TOKEN_FILE=/run/secrets/chromium-token
+HealthCmd=["/usr/local/bin/divbast-chromium","health"]
+
+[Install]
+WantedBy=default.target
+```
+
+### Compose, with changedetection.io
+
+divbast's changedetection.io image is to be published as
+`ghcr.io/divbast/changedetection`; it is not published yet, and its own
+README will give its settings in full. This shows how the two fit
+together:
+
+```yaml
+services:
+  changedetection:
+    image: ghcr.io/divbast/changedetection:latest
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      # The browser, with the token from secrets/chromium-token
+      PLAYWRIGHT_DRIVER_URL: ws://chromium:3000/?token=<the token>
+      # To watch a page on your own network, uncomment this here and on
+      # the chromium service below: both must allow it
+      # ALLOW_IANA_RESTRICTED_ADDRESSES: "true"
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev
+    volumes:
+      - changedetection-data:/datastore
+    ports:
+      - "127.0.0.1:5000:5000"
+    networks: [default, browser]
+
+  chromium:
+    image: ghcr.io/divbast/chromium:latest
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=./chromium-seccomp.json
+    environment:
+      CHROMIUM_TOKEN_FILE: /run/secrets/chromium-token
+      # ALLOW_IANA_RESTRICTED_ADDRESSES: "true"
+    secrets: [chromium-token]
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=2g
+    networks: [browser, internet]
+
+networks:
+  # The browser's network: changedetection.io and the browser, nothing
+  # else, so no other program can reach the browser
+  browser:
+    internal: true
+  # The way out to the internet, for the pages the browser loads
+  internet: {}
+
+secrets:
+  chromium-token:
+    file: ./secrets/chromium-token
+
+volumes:
+  changedetection-data:
+```
+
+- Compose mounts the secret's file as it is, at
+  `/run/secrets/chromium-token`, and does not change its owner or its
+  mode, so the file on the host must be readable by 65532: as root,
+  `chown 65532:65532 secrets/chromium-token` and
+  `chmod 0400 secrets/chromium-token`.
+- changedetection.io takes the browser's address only as one URL, so the
+  token is written in it, in the Compose file. Keep the file readable by
+  you alone. [The token](#the-token) says who else can see it.
+- Port 3000 is not published: changedetection.io reaches the browser over
+  the `browser` network, by the name `chromium`.
+- changedetection.io's `/tmp` size is given in its own README.
+
+### Kubernetes
+
+The profile is a `Localhost` seccomp profile. Put
+`chromium-seccomp.json` on every node that may run the pod, in the
+kubelet's seccomp folder, `/var/lib/kubelet/seccomp/` unless your
+cluster sets another, here as `profiles/chromium-seccomp.json`. Make the
+Secret from the token file, so that no token is written in the manifest:
+
+```bash
+kubectl create secret generic chromium-token \
+  --from-file=chromium-token=./secrets/chromium-token
+```
+
+```yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: chromium
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: chromium}
+  template:
+    metadata:
+      labels: {app: chromium}
+    spec:
+      securityContext:
+        runAsUser: 65532
+        runAsGroup: 65532
+        runAsNonRoot: true
+        fsGroup: 65532
+        seccompProfile:
+          type: Localhost
+          localhostProfile: profiles/chromium-seccomp.json
+      containers:
+        - name: chromium
+          image: ghcr.io/divbast/chromium:latest
+          env:
+            - name: CHROMIUM_TOKEN_FILE
+              value: /run/secrets/chromium/chromium-token
+          ports:
+            - {name: cdp, containerPort: 3000}
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            - {name: token, mountPath: /run/secrets/chromium, readOnly: true}
+          startupProbe:
+            exec:
+              command: ["/usr/local/bin/divbast-chromium", "health"]
+            periodSeconds: 2
+            timeoutSeconds: 10
+            failureThreshold: 30
+          livenessProbe:
+            exec:
+              command: ["/usr/local/bin/divbast-chromium", "health"]
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 3
+      volumes:
+        - name: tmp
+          emptyDir: {medium: Memory, sizeLimit: 2Gi}
+        - name: token
+          secret:
+            secretName: chromium-token
+            defaultMode: 0440
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: chromium
+spec:
+  selector: {app: chromium}
+  ports:
+    - {name: cdp, port: 3000, targetPort: cdp}
+```
+
+- `fsGroup` and `defaultMode: 0440` let group 65532, which the image
+  runs as, read the token, and no one else.
+- An `emptyDir` cannot be mounted `noexec`, as the `--tmpfs` above is.
+  With `medium: Memory`, what `/tmp` holds counts as the pod's memory.
+- A NetworkPolicy that lets only changedetection.io's pods reach port
+  3000 does what the Compose example's `browser` network does.
+
+### Memory
+
+Each open connection runs a whole Chromium. On a test page with eight
+large images and a full-page screenshot, one connection took about
+1.5 GB of memory at its peak, and ten at once about 14 GB. Pages differ,
+so watch your own, and lower `MAX_CONCURRENT_CHROME_PROCESSES` on a small
+host: a connection past the limit waits for a free browser rather than
+starting one. `/tmp` is memory too: 2 GiB is about twice the most that
+ten connections at once were seen to write there.
+
+## Settings
+
+The launcher reads these from its environment. The names and defaults
+are sockpuppetbrowser's, so a setup written for it carries over, except
+for the token and the one setting divbast adds.
+
+| Variable | Default | What it does |
+|---|---|---|
+| `CHROMIUM_TOKEN_FILE` | none | the file that holds the token; see [The token](#the-token) |
+| `CHROMIUM_TOKEN` | none | the token itself, when no file is given |
+| `MAX_CONCURRENT_CHROME_PROCESSES` | `10` | how many browsers may run at once, from 1 to 65536 |
+| `CONNECTION_QUEUE_TIMEOUT` | `120` | how many seconds a connection waits for a free browser, then is refused with 503 and `Retry-After: 10`; 0 refuses at once |
+| `DROP_EXCESS_CONNECTIONS` | `false` | `true` refuses a connection at once, with 503, when every browser is taken |
+| `CHROME_START_TIMEOUT` | `25` | how many seconds a browser has to start |
+| `CHROME_HEADFUL` | `false` | `true` runs every browser with a window, on a virtual display; see [Windows](#windows) |
+| `SCREEN_WIDTH`, `SCREEN_HEIGHT` | none | the window size, in pixels, for a connection that asks for none; set both or neither, each up to 16384 |
+| `ALLOW_IANA_RESTRICTED_ADDRESSES` | `false` | `true` lets pages reach addresses that are not on the public internet; see [Local pages](#local-pages) |
+
+The seconds may have a fraction, such as `0.5`, up to 3600. A bad value
+stops the start, with one line naming the variable.
+
+## Connections
+
+A client connects to `ws://<host>:3000/?token=<token>`, on any path, as
+Playwright's `connect_over_cdp` and pyppeteer's `connect` do. The URL
+may carry these options too, and no others:
+
+| Option | What it does |
+|---|---|
+| `--window-size=W,H` | the window size, each from 1 to 16384 |
+| `--user-agent=...` | the browser's user agent |
+| `--lang=...` | the browser's language, as a tag such as `de-DE` |
+| `--proxy-server=...` | a proxy for every page, `http://`, `https://` or `socks5://` host and port; see [Proxies](#proxies) |
+| `timeout=...` | how many milliseconds the connection may last, up to 3600000, one hour |
+| `headful=true` | this connection's browser gets a window |
+
+Any other option, an option given twice, or a value out of range is
+refused with 400, and the log names the option, never its value. A
+missing or wrong token is refused with 401. When `timeout=` passes, the
+launcher closes the connection with a normal close whose reason names
+the timeout, and stops its browser.
+
+Some DevTools commands are refused with an error, because they would
+open a way out of the browser that the launcher cannot see, or carry
+commands it cannot read: a session that is not flattened, a command sent
+inside another, a DevTools window, an extension, and a port opened by
+the browser. Playwright and pyppeteer, as changedetection.io uses them,
+send none of these.
+
+### Windows
+
+With `CHROME_HEADFUL=true`, or `headful=true` in one connection's URL,
+the browser runs with a window, on an Xvfb display of its own, which
+stops with it. The display takes no network connections, and lets in only
+that browser. Some sites treat a browser without a window differently;
+otherwise there is no need for one.
+
+### Proxies
+
+A client can send its pages through a proxy in two ways:
+
+- `--proxy-server=` in the connection URL, for every page of that
+  connection, as changedetection.io's pyppeteer fetcher does;
+- `proxyServer` in a new browser context, as changedetection.io's
+  Playwright fetcher does, for that context's pages, with
+  `proxyBypassList` naming the hosts to reach without the proxy.
+
+Either way the proxy's own address must be on the public internet,
+unless [local pages](#local-pages) are allowed. The proxy then decides
+where each request goes, and looks each name up itself; the image checks
+only the proxy's address. A user name or password in `--proxy-server=`
+is refused.
+
+**A proxy that asks for a user name and password does not work yet.**
+The image's filter does not pass the login on to the proxy, so each
+request through such a proxy fails, and the log says the proxy answered
+407.
+
+`proxyBypassList` takes Chromium's own rules, separated by commas or
+semicolons:
+
+- a host name, with `*` as a wildcard, such as `example.com`,
+  `*.example.com` or `x.*.y.com`, and `.example.com` for
+  `*.example.com`;
+- an IP address, IPv6 in brackets;
+- either of those with `:port`, and with `http://` before it, for plain
+  `http://` requests alone, or `https://`, for `https://` and `wss://`;
+- an address range, such as `192.168.0.0/16`;
+- `<local>`, a host with no dot in its name;
+- `<-loopback>`.
+
+It refuses any other scheme, such as `ws://`, a scheme on an address
+range, the `?` wildcard, `\` escapes, and an IPv4 address written in any
+form but four plain numbers: the browser context is then not made, and
+the client gets an error. The hosts the list names are reached directly,
+and checked as any direct request is.
+
+### Local pages
+
+By default, the browser reaches only addresses on the public internet.
+It refuses the addresses changedetection.io itself refuses by default:
+loopback, private networks such as `192.168.0.0/16`, link-local
+addresses and the other special-purpose ranges. It refuses them whether
+a page asks for one directly, by a name that resolves to one, through a
+redirect, as an image or other part of a page, or as a proxy. Each
+refusal is one line in the log, naming the host.
+
+`ALLOW_IANA_RESTRICTED_ADDRESSES=true` lets them through. To watch a page
+on your own network with changedetection.io through this browser, set it
+on **both** containers: changedetection.io checks the address before it
+asks the browser, and the browser checks it again.
+
+### What the browser sends on its own
+
+Nothing. Chromium's background traffic is turned off: updates of its
+components, field trials, sync, metrics, crash reports, translation,
+safe-browsing downloads and the like. Its first page is `about:blank`.
+Two requests that no switch turns off, the Google sign-in account list
+and the components' update check, are sent to names that never resolve,
+and the image's filter drops them without looking them up or writing a
+log line. An open
+connection that loads nothing sends nothing.
+
+So Chromium's lists that its component updates would refresh, such as its
+list of revoked certificates, are as fresh as the Chromium in the image,
+and move only when the image does.
+
+### Logs
+
+The launcher writes one line for each connection refused or closed, and
+for each request the filter refuses, naming the host and never the path,
+query or token. **Chromium's own messages go to the log as Chromium
+writes them, and some can hold the address of a page it loaded.** Treat
+the log as holding the addresses your clients visit.
+
+## Health
+
+`divbast-chromium health`, run inside the container, asks the launcher's
+status endpoint on 127.0.0.1:3001 within 3 seconds, and runs
+`chromium --version`. It prints nothing and exits 0 when the launcher
+answers, its last Chromium start worked, and the Chromium on disk is the
+one the launcher started with. Otherwise it exits 1 with one line, such
+as:
+
+    divbast-chromium: unhealthy: the last Chromium start failed: the container's log says why
+
+A failed start is often a full `/tmp`, or a seccomp profile that is
+missing or out of date.
+
+The image's `HEALTHCHECK` runs it every 30 seconds, with a timeout of 10
+seconds, a start period of 60 seconds and 3 retries; Docker reads it.
+Podman needs it as `--health-cmd`, as above, and Kubernetes as a probe.
+
+## Stopping
+
+On SIGTERM or SIGINT, the launcher stops taking connections, closes the
+ones it has, and stops every Chromium and Xvfb: each gets SIGTERM, and is
+killed if it has not ended 3 seconds later. It then exits 0. All of this
+takes at most 8 seconds; with ten connections open it took under one
+second. Docker and Podman wait 10 seconds before they kill a container,
+so their defaults are enough.
+
+## Differences from sockpuppetbrowser
+
+changedetection.io's own browser image is sockpuppetbrowser. This image
+takes the same connections and the same settings, and differs in these
+ways:
+
+- Chromium runs with both of its sandbox layers, under the image's
+  seccomp profile, with no capabilities, as a non-root user, on a
+  read-only root. sockpuppetbrowser runs Chrome with its sandbox turned
+  off.
+- A connection needs a token.
+- A connection may set only the options in [Connections](#connections).
+  sockpuppetbrowser passes any `--` option in the URL to Chrome as a
+  command-line switch.
+- Pages cannot reach addresses off the public internet unless you allow
+  them, as changedetection.io's own check works.
+- There is no statistics page; the status endpoint is for the health
+  check alone, on loopback.
+- There is no setting to write the DevTools traffic to a file.
 
 ## Base
 
@@ -76,47 +604,19 @@ container. The image leaves these out:
 - the Wayland client libraries, the Vulkan loader (Chromium ships its
   own) and the other libraries nothing in the image loads
 
-## The seccomp profile
+## How the profile is made
 
-Chromium's sandbox has two layers. The outer one puts each renderer in its
-own user, PID and network namespaces, inside an empty directory; the inner
-one, seccomp-bpf, limits the system calls each renderer can make. Without
-capabilities, the outer layer needs a few system calls that the default
-seccomp filters of Docker and Podman refuse, so under them Chromium stops
-at start.
-
-[`chromium-seccomp.json`](chromium-seccomp.json) is Docker's default
-profile with one rule added, which allows `clone`, `unshare` and
-`chroot`, and nothing else. divbast's shared checks would allow two more,
-`clone3` and `setns`, but Chromium was tested without each of the five in
-turn, under Docker and rootless Podman on both amd64 and arm64, and only
-these three are needed. Run the image with it:
-
-```bash
-docker run --rm \
-  --cap-drop ALL --read-only \
-  --security-opt no-new-privileges \
-  --security-opt seccomp=chromium-seccomp.json \
-  --user 65532:65532 \
-  --tmpfs /tmp:size=256m,noexec,nosuid,nodev \
-  -e HOME=/tmp \
-  localhost/chromium:dev \
-  --headless --disable-gpu --disable-dev-shm-usage --disable-crash-reporter \
-  --user-data-dir=/tmp/p --dump-dom 'data:text/html,<p>hi</p>'
-```
-
-Podman takes the same command with `--read-only-tmpfs=false` after
-`--read-only`. Kubernetes takes the file as a `Localhost` seccomp profile.
-
-Without the profile, Chromium stops rather than run without its sandbox:
-under Docker's default filter it says `No usable sandbox`, and under
-rootless Podman's it stops on `chroot`. It never falls back to running
-unsandboxed.
-
-The file is generated: `go -C test run ./cmd/divbast-seccomp-profile`
-writes it from the copy of Docker's default profile that divbast/ci
-pins, so it moves when that pin moves, in the same Renovate pull
-request, and `just lint` fails when it is out of date.
+`chromium-seccomp.json` is generated, never edited by hand:
+`go -C test run ./cmd/divbast-seccomp-profile` writes it from the copy of
+Docker's default profile that divbast/ci pins, and adds the one rule.
+divbast's shared checks would allow two more calls, `clone3` and
+`setns`, but Chromium was tested without each of the five in turn, under
+Docker and rootless Podman on both amd64 and arm64, and only `clone`,
+`unshare` and `chroot` are needed. When the pin of divbast/ci moves, the
+same Renovate pull request writes the profile again, and `just lint`
+fails when it is out of date. The image's
+`divbast-chromium seccomp-profile` prints the same file, which a test
+checks byte for byte.
 
 ## Tests
 
@@ -130,6 +630,17 @@ with no capabilities, no new privileges, a read-only root and uid 65532:
   error, prints no page, and starts no renderer. Each engine's filter
   stops it at a different point, so the test checks only what both
   have in common
+- `TestBootFailsWithoutProfile`: without it, the launcher exits 1 with
+  the one line that names the profile
+- `TestSeccompProfileInImage`: `divbast-chromium seccomp-profile` prints
+  the repository's profile, byte for byte
+- `TestContract`: divbast's shared checks of the confinement: no
+  capability, no new privileges, the profile, a read-only root, uid
+  65532, the launcher as PID 1, no shell, no package manager, no traffic
+  out, and the health check
+- `TestVersionAsPublishRunsIt`: `divbast-chromium version` prints
+  Chromium's version, which tags the image, run as the publish job runs
+  it
 
 The other tests run the launcher, `divbast-chromium serve`, with the
 profile, and connect to it the way changedetection.io's two clients do.
@@ -165,6 +676,9 @@ see.
     on an Xvfb of its own. The Xvfb listens on no TCP port, and it lets
     in only a client that has the connection's cookie
 - The egress filter:
+  - `TestIdleSessionStaysQuiet` and `TestIdleSessionStaysQuietThroughProxy`:
+    an open connection that loads nothing sends nothing, with or without
+    a proxy in its URL
   - `TestPrivateAddressRefused`: a page cannot reach an address off the
     public internet: not directly, by a name, by a redirect, as an image
     or through a browser context's proxy. A proxy in the URL at such an
@@ -213,9 +727,11 @@ the same purpose, at one pinned release of it:
 
 ### Dependency updates
 
-Renovate opens a pull request for each pin that moves: the DHI images'
-digests, the Xvfb and font packages, divbast/ci, and the tools in
-`mise.toml`. It merges its own pull requests once every check passes,
+Renovate opens a pull request for each pin that moves: DHI's Playwright
+image, which brings each new Chromium, and the other DHI images, by tag
+and digest; the Xvfb and font packages; the Go module the launcher uses;
+divbast/ci, with the seccomp profile written again from its new copy of
+Docker's default profile; and the tools in `mise.toml`. It merges its own pull requests once every check passes,
 while the repository variable `CHROMIUM_AUTOMERGE` is `enabled`; any other
 value stops merging from the next run:
 
