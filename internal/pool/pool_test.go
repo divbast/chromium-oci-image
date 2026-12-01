@@ -109,13 +109,26 @@ func TestDropExcess(t *testing.T) {
 	}
 }
 
-// TestZeroQueueTimeout: CONNECTION_QUEUE_TIMEOUT=0 waits not at all.
+// TestZeroQueueTimeout: CONNECTION_QUEUE_TIMEOUT=0 waits not at all, as
+// sockpuppetbrowser's asyncio.wait_for with a timeout of 0: a free slot is
+// taken at once, and with every slot taken the connection is refused at
+// once.
 func TestZeroQueueTimeout(t *testing.T) {
 	t.Parallel()
-	p := newPool(1, 0, false)
-	mustAcquire(t, p)
+	p := newPool(2, 0, false)
+	for range 2 {
+		began := time.Now()
+		mustAcquire(t, p)
+		if took := time.Since(began); took > waitFor/100 {
+			t.Errorf("taking a free slot took %s", took)
+		}
+	}
+	began := time.Now()
 	if _, err := p.Acquire(t.Context()); !errors.Is(err, ErrBusy) {
 		t.Fatalf("got %v, want ErrBusy", err)
+	}
+	if took := time.Since(began); took > waitFor/100 {
+		t.Errorf("the refusal took %s", took)
 	}
 }
 

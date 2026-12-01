@@ -226,3 +226,33 @@ func TestXvfbFails(t *testing.T) {
 		})
 	}
 }
+
+// TestHeadfulStopOneGrace: Stop sends SIGTERM to Chromium and its Xvfb
+// together, and one grace covers both: two that ignore it are both
+// killed once that one grace has passed, not one grace each.
+func TestHeadfulStopOneGrace(t *testing.T) {
+	t.Parallel()
+	dir := fake(t, "ignoreterm")
+	if err := os.WriteFile(filepath.Join(dir, "xvfbmode"), []byte("ignoreterm"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const grace = 500 * time.Millisecond
+	l := newLauncher(t, dir, grace)
+	b, err := l.start(t.Context(), options.Options{Headful: true}, testSettings(), proxyAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := recorded(t, dir)
+	x := recordedAs(t, dir, "record-xvfb.json")
+	began := time.Now()
+	b.Stop()
+	if took := time.Since(began); took < grace || took >= grace+grace*4/5 {
+		t.Errorf("Stop took %s, want a little over one grace of %s", took, grace)
+	}
+	waitGone(t, r.Pid)
+	waitGone(t, x.Pid)
+	noProfile(t, profileOf(t, r.Argv))
+	if n, err := l.displays.take(); err != nil || n != 99 {
+		t.Errorf("the display was not given back: took %d, %v", n, err)
+	}
+}

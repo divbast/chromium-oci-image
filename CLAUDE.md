@@ -140,24 +140,27 @@ Docker's signature on each before anything is built:
   which `build/check-hardening.sh` holds it to. The launcher preloads it
   into Xvfb alone: Xvfb runs `xkbcomp` through `/bin/sh` to compile its
   keyboard map, and the library takes that one `execl`, checks the
-  command is exactly the server's, and runs `xkbcomp` itself; every
-  other `execl` fails with EACCES. It is no package's file, so `prune`
+  command is exactly the server's, and runs `xkbcomp` itself, with an
+  empty environment; every other `execl` fails with EACCES. It is no package's file, so `prune`
   never sees it: `libcheck` adds it to the tree before it traces
 - **`libcheck`** traces every ELF file with the runtime's loader in a
   chroot of the image's tree, fails on any setuid or setgid file or
-  directory in the image, and holds `chromium --version` to the
+  directory in the image, fails when Xvfb no longer imports `execl`
+  (`build/check-execl.sh`), since the keymap library would then be
+  passed by, and holds `chromium --version` to the
   `chromium` package's version. The image takes the tree from here alone
 - **the final stage** is the runtime with that tree, as uid 65532
 
-`closure.sh`, `prune.sh`, `xkbexec.sh` and `check-hardening.sh` are
-build-stage checks under "Code quality"'s rules: `build/closure_test.go`
+`closure.sh`, `prune.sh`, `xkbexec.sh`, `check-hardening.sh` and
+`check-execl.sh` are build-stage checks under "Code quality"'s rules: `build/closure_test.go`
 and `build/prune_test.go` run the first two against fixture trees,
 `prune.sh` through a stub loader, `build/testdata/trace.sh`, and see each
 way each can fail fail. `build/xkbexec_test.go` runs the command parser
 on the server's command and on each shape it must refuse, and, on Linux,
 `build/xkbexec_linux_test.go` preloads the library into a stand-in for
-the server's Popen and has `check-hardening.sh` fail on each hardening
-taken away in turn.
+the server's Popen, each other `execl` shape with it, and has
+`check-hardening.sh` fail on each hardening taken away in turn and
+`check-execl.sh` on a binary that does not import `execl`.
 
 ## Where the shared parts live
 

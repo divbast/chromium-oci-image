@@ -22,6 +22,7 @@
 //     once clients can connect, then runs until it is killed
 //   - noready: never writes it
 //   - exit: exits 1 at once
+//   - ignoreterm: as ready, but SIGTERM does not stop it
 package main
 
 import (
@@ -63,6 +64,9 @@ func xvfb() int {
 	switch strings.TrimSpace(string(mode)) {
 	case "exit":
 		return 1
+	case "ignoreterm":
+		signal.Ignore(syscall.SIGTERM)
+		fallthrough
 	case "ready":
 		if len(os.Args) < 2 || os.Args[len(os.Args)-2] != "-displayfd" || os.Args[len(os.Args)-1] != "1" {
 			return 2

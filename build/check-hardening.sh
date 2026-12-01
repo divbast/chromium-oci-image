@@ -23,7 +23,8 @@ fault() {
 
 segments=$(readelf -lW "${lib}")
 # A position-independent program is of type DYN too, but asks for a loader
-if ! readelf -h "${lib}" | grep -Eq '^ *Type: *DYN ' || grep -q INTERP <<<"${segments}"; then
+header=$(readelf -h "${lib}")
+if ! grep -Eq '^ *Type: *DYN ' <<<"${header}" || grep -q INTERP <<<"${segments}"; then
 	fault "not an ELF shared library"
 fi
 dynamic=$(readelf -dW "${lib}")
@@ -41,7 +42,10 @@ if [[ -z "${stack}" ]] || awk '{ exit !($7 ~ /E/) }' <<<"${stack}"; then
 	fault "its stack can run code"
 fi
 symbols=$(readelf --dyn-syms -W "${lib}")
-if ! awk '$7 == "UND" { sub(/@.*/, "", $8); print $8 }' <<<"${symbols}" | grep -qx __stack_chk_fail; then
+# Read whole before grep looks: grep -q stops at the first match, and
+# under pipefail the writer it leaves would fail the check
+imports=$(awk '$7 == "UND" { sub(/@.*/, "", $8); print $8 }' <<<"${symbols}")
+if ! grep -qx __stack_chk_fail <<<"${imports}"; then
 	fault "built without the stack protector"
 fi
 exported=$(awk '$7 != "UND" && $7 != "Ndx" && ($5 == "GLOBAL" || $5 == "WEAK") && ($4 == "FUNC" || $4 == "OBJECT") { sub(/@.*/, "", $8); print $8 }' <<<"${symbols}" | sort -u | paste -sd ' ' -)

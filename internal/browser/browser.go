@@ -229,18 +229,21 @@ func readPort(path string) (string, bool) {
 // Stop, and what was left of its process group has been killed.
 func (b *Browser) Done() <-chan struct{} { return b.proc.Done() }
 
-// Stop sends SIGTERM to Chromium's process group, SIGKILL once StopGrace
-// has passed, and waits for Chromium to be collected; then does the same
-// to its Xvfb, if it has one, and gives its display back; then removes
-// its profile. It returns once all of that is done; a second Stop does
-// nothing more.
+// Stop sends SIGTERM to the process groups of Chromium and of its Xvfb,
+// if it has one, together, and SIGKILL to what is left once one
+// StopGrace has passed; waits for both to be collected; gives the display
+// back; then removes the profile. It returns once all of that is done; a
+// second Stop does nothing more.
 func (b *Browser) Stop() {
 	b.once.Do(func() {
-		if b.proc != nil {
-			b.l.stop(b.proc)
+		var ps []*supervise.Process
+		for _, p := range []*supervise.Process{b.proc, b.xvfb} {
+			if p != nil {
+				ps = append(ps, p)
+			}
 		}
+		b.l.stop(ps...)
 		if b.xvfb != nil {
-			b.l.stop(b.xvfb)
 			b.l.displays.release(b.display)
 		}
 		removeProfile(b.profile)

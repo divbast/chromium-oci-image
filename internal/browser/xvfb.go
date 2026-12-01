@@ -139,16 +139,29 @@ func (l *launcher) startXvfb(ctx context.Context, deadline <-chan time.Time,
 	}
 }
 
-// stop sends SIGTERM to p's process group, and SIGKILL once the grace has
-// passed, and returns once p has been collected.
-func (l *launcher) stop(p *supervise.Process) {
-	p.Signal(syscall.SIGTERM)
+// stop sends SIGTERM to the process group of each of ps at once, and,
+// once the one grace has passed, SIGKILL to each group whose leader has
+// not ended, and returns once all of ps have been collected.
+func (l *launcher) stop(ps ...*supervise.Process) {
+	for _, p := range ps {
+		p.Signal(syscall.SIGTERM)
+	}
 	grace := time.NewTimer(l.grace)
 	defer grace.Stop()
-	select {
-	case <-p.Done():
-	case <-grace.C:
-		p.Signal(syscall.SIGKILL)
+wait:
+	for _, p := range ps {
+		select {
+		case <-p.Done():
+		case <-grace.C:
+			break wait
+		}
+	}
+	for _, p := range ps {
+		select {
+		case <-p.Done():
+		default:
+			p.Signal(syscall.SIGKILL)
+		}
 		<-p.Done()
 	}
 }

@@ -176,15 +176,18 @@ RUN install -d /out/usr/lib/divbast-chromium \
 
 # Every ELF file the image ships, xkbcomp-exec.so with them, traced by
 # the runtime's own loader in a chroot of the image's tree, finds every
-# library it needs; no file or
-# directory in the image is setuid or setgid; and Chromium's own version
-# is the chromium package's.
-# The image takes /out from here, so packages ship only once checked.
+# library it needs; no file or directory in the image is setuid or
+# setgid; Xvfb still imports execl, the call xkbcomp-exec.so stands in
+# for, so the library is not passed by; and Chromium's own version is the
+# chromium package's. The image takes /out from here, so packages ship
+# only once checked.
 FROM prune AS libcheck
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 COPY --from=runtime / /check/
 COPY --from=xkbexec /out/ /out/
+COPY build/check-execl.sh /usr/local/bin/check-execl
 RUN cp -a /out/. /check/; \
+    check-execl /check/usr/bin/Xvfb; \
     cp /usr/bin/env /check/tmp/env; \
     interp=$(readelf -lW /check/usr/lib/chromium/chromium | sed -n 's/.*Requesting program interpreter: \(.*\)\]$/\1/p'); \
     machine=$(readelf -h /check/usr/lib/chromium/chromium | sed -n 's/^ *Machine: *//p'); \

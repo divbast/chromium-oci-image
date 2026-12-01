@@ -6,9 +6,9 @@
 // "-c", cmd) in the child its Popen forks, and the image has no shell.
 // This library's execl takes that call, and when cmd is exactly the
 // server's xkbcomp command, runs xkbcomp itself with the argv the shell
-// would have given it. Every other execl is refused: it returns -1 with
-// errno EACCES, and the server's caller then exits 127, as it does when
-// the shell is missing.
+// would have given it, and an empty environment. Every other execl is
+// refused: it returns -1 with errno EACCES, and the server's caller then
+// exits 127, as it does when the shell is missing.
 
 #include <errno.h>
 #include <stdarg.h>
@@ -40,8 +40,11 @@ __attribute__((visibility("default"))) int execl(const char *path, const char *a
         strcmp(a[0], "sh") == 0 && strcmp(a[1], "-c") == 0) {
         char buf[XKBCMD_MAX];
         char *argv[XKBCMD_ARGS + 1];
+        // xkbcomp needs no environment, and gets none: LD_PRELOAD goes no
+        // further than Xvfb
+        char *env[] = {NULL};
         if (xkbcmd_parse(a[2], XKBCOMP, buf, sizeof buf, argv) == 0) {
-            return execv(XKBCOMP, argv);
+            return execve(XKBCOMP, argv, env);
         }
     }
     errno = EACCES;
