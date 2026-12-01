@@ -132,7 +132,9 @@ func (l *launcher) start(ctx context.Context, o options.Options, s settings.Sett
 	// Chromium's log lines go to the container's log unchanged, where the
 	// boot check and the suite read each renderer's sandbox line. They
 	// can name the pages Chromium loads
-	b.proc, err = supervise.Start(argv(l.bin, o, profile, proxyAddr), env, os.Stderr, os.Stderr)
+	// The first page is blank, rather than the search engine's start
+	// page, which Chromium would load
+	b.proc, err = supervise.Start(append(argv(l.bin, o, profile, proxyAddr), "about:blank"), env, os.Stderr, os.Stderr)
 	if err != nil {
 		b.Stop()
 		return nil, fmt.Errorf("browser: Chromium could not be started: %w", err)
@@ -157,6 +159,33 @@ func argv(bin string, o options.Options, profile, proxyAddr string) []string {
 		"--no-first-run",
 		"--disable-quic",
 		"--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+		// Nothing goes out but what a client asks for: no component or
+		// field-trial downloads, sync, pings, safe-browsing models,
+		// metrics or crash uploads, default apps, translation, network
+		// time, or media device discovery. These are the switches of
+		// Playwright's own launch (chromiumSwitches) that stop background
+		// traffic, and the few more an idle session was seen to need
+		"--disable-background-networking",
+		"--disable-component-update",
+		"--disable-component-extensions-with-background-pages",
+		"--disable-default-apps",
+		"--disable-domain-reliability",
+		"--disable-sync",
+		"--disable-client-side-phishing-detection",
+		"--disable-field-trial-config",
+		"--disable-breakpad",
+		"--no-pings",
+		"--no-default-browser-check",
+		"--no-service-autorun",
+		"--metrics-recording-only",
+		"--disable-search-engine-choice-screen",
+		"--disable-features=Translate,MediaRouter,DialMediaRouteProvider,OptimizationHints,NetworkTimeServiceQuerying",
+		// Two checks no switch turns off, Google sign-in's account list
+		// and the components' update check, sent to names under
+		// .invalid, which never resolve: the egress filter refuses them
+		// without a lookup, so neither leaves the container
+		"--gaia-url=https://gaia.invalid",
+		"--component-updater=url-source=https://components.invalid",
 		"--remote-debugging-address=127.0.0.1",
 		"--remote-debugging-port=0",
 		"--user-data-dir=" + profile,

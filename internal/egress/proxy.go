@@ -364,6 +364,11 @@ func (f *Filter) open(ctx context.Context, host string, port uint16, plain bool)
 // name does not resolve or no address answers, it logs the host and
 // fails.
 func (f *Filter) dialChecked(ctx context.Context, host string, port uint16, isProxy bool) (c net.Conn, status int) {
+	if invalidName(host) {
+		// Nothing to look up, and nothing to tell: the browser's own
+		// sign-in and component checks are sent here, and retry
+		return nil, http.StatusBadGateway
+	}
 	what := host
 	if isProxy {
 		what = "the proxy " + host
@@ -395,6 +400,13 @@ func (f *Filter) dialChecked(ctx context.Context, host string, port uint16, isPr
 	}
 	f.logf("divbast-chromium: could not reach %s: none of its addresses answered", what)
 	return nil, http.StatusBadGateway
+}
+
+// invalidName reports whether host is under .invalid, which RFC 6761
+// reserves as a name that never resolves, so it is never looked up.
+func invalidName(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(host, "."))
+	return h == "invalid" || strings.HasSuffix(h, ".invalid")
 }
 
 // proxyError is what an upstream proxy's handshake went wrong on, in

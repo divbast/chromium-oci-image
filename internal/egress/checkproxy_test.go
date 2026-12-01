@@ -5,6 +5,7 @@ package egress
 
 import (
 	"errors"
+	"net/http"
 	"net/url"
 	"testing"
 )
@@ -54,5 +55,33 @@ func TestCheckProxy(t *testing.T) {
 				t.Errorf("CheckProxy = %v, want refused %v", err, c.refused)
 			}
 		})
+	}
+}
+
+// TestInvalidNamesRefusedQuietly: a name under .invalid, which RFC 6761
+// says never resolves, is refused at once, with no lookup and no log
+// line: the browser's own sign-in and component checks are pointed
+// there, and retry on their own.
+func TestInvalidNamesRefusedQuietly(t *testing.T) {
+	t.Parallel()
+	r := resolver(map[string][]string{"gaia.invalid": {publicIP}})
+	d := &testDialer{}
+	var l logLines
+	addr := start(t, false, "", r, d, &l)
+	_, _, status := connect(t, addr, "gaia.invalid:443")
+	if status != http.StatusBadGateway {
+		t.Errorf("CONNECT gaia.invalid answered %d, want 502", status)
+	}
+	if st, _ := plainGet(t, addr, "http://components.INVALID./service", ""); st != http.StatusBadGateway {
+		t.Errorf("GET components.INVALID. answered %d, want 502", st)
+	}
+	if q := r.questions(); len(q) != 0 {
+		t.Errorf("looked up %q, want nothing", q)
+	}
+	if got := d.addresses(); len(got) != 0 {
+		t.Errorf("dialed %v, want nothing", got)
+	}
+	if got := l.all(); len(got) != 0 {
+		t.Errorf("logged %q, want nothing", got)
 	}
 }

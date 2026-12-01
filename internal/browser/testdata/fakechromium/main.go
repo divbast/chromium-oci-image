@@ -20,6 +20,7 @@
 //   - nosandbox: logs the line Chromium stops on when it finds no
 //     sandbox, and exits 1
 //   - quiet: logs nothing, prints the page and exits 0
+//   - manylines: logs line 1 to line 50, and exits 1
 //
 // With --version it records nothing, and prints the file version beside
 // it, exiting 0, or exits 3 when there is none.
@@ -125,6 +126,11 @@ func run() int {
 	case "nosandbox":
 		_, _ = os.Stderr.WriteString("[1:1:1201/000000.000001:FATAL:content/browser/zygote_host/zygote_host_impl_linux.cc:128] " +
 			"No usable sandbox! If you are running on Ubuntu 23.10+ or another Linux distro that has disabled unprivileged user namespaces with AppArmor, see https://chromium.googlesource.com/chromium/src/+/main/docs/security/apparmor-userns-restrictions.md.\n")
+		return 1
+	case "manylines":
+		for i := 1; i <= 50; i++ {
+			_, _ = os.Stderr.WriteString("line " + strconv.Itoa(i) + "\n")
+		}
 		return 1
 	case "quiet":
 		_, _ = os.Stdout.WriteString(page)

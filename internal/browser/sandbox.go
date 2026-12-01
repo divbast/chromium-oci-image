@@ -13,6 +13,9 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -41,29 +44,38 @@ const sandboxPage = "data:text/html,<p>sandbox</p>"
 // pipe open.
 const drainWithin = time.Second
 
+// tailLines is how many of the last lines Chromium logged CheckSandbox
+// returns, and maxTailLine the most bytes of each it keeps.
+const (
+	tailLines   = 20
+	maxTailLine = 2048
+)
+
 // CheckSandbox starts bin once, headless, as Start starts Chromium, its
 // traffic going to the egress filter at proxyAddr, with one page and
-// logging on, and returns nil once a renderer logs that its seccomp-bpf
-// sandbox is on; it then stops it. Everything Chromium logs goes on to
-// log as it came. It returns ErrNoSandbox when Chromium ends, or cannot
-// start, with no such line; and another error when s's start timeout
-// passes first, or ctx ends. It leaves no process and no profile behind.
-func CheckSandbox(ctx context.Context, bin string, s settings.Settings, proxyAddr string, log io.Writer) error {
+// logging on, and returns a nil error once a renderer logs that its
+// seccomp-bpf sandbox is on; it then stops it. It returns ErrNoSandbox
+// when Chromium ends, or cannot start, with no such line; and another
+// error when s's start timeout passes first, or ctx ends. What Chromium
+// logged goes nowhere: the last tailLines lines of it are returned, each
+// cut to maxTailLine bytes, for an error to be read with. It leaves no
+// process and no profile behind.
+func CheckSandbox(ctx context.Context, bin string, s settings.Settings, proxyAddr string) (tail []string, err error) {
 	l := &launcher{bin: bin, grace: StopGrace}
-	return l.checkSandbox(ctx, s, proxyAddr, log)
+	return l.checkSandbox(ctx, s, proxyAddr)
 }
 
-func (l *launcher) checkSandbox(ctx context.Context, s settings.Settings, proxyAddr string, log io.Writer) error {
+func (l *launcher) checkSandbox(ctx context.Context, s settings.Settings, proxyAddr string) (tail []string, err error) {
 	deadline := time.NewTimer(s.StartTimeout)
 	defer deadline.Stop()
 	profile, err := os.MkdirTemp(l.tmp, profilePattern)
 	if err != nil {
-		return fmt.Errorf("browser: %w", err)
+		return nil, fmt.Errorf("browser: %w", err)
 	}
 	defer removeProfile(profile)
 	home := filepath.Join(profile, "home")
 	if err = os.Mkdir(home, 0o700); err != nil {
-		return fmt.Errorf("browser: %w", err)
+		return nil, fmt.Errorf("browser: %w", err)
 	}
 	env := []string{
 		"HOME=" + home,
@@ -74,19 +86,20 @@ func (l *launcher) checkSandbox(ctx context.Context, s settings.Settings, proxyA
 		"--enable-logging=stderr", "--v=1", "--dump-dom", sandboxPage)
 	r, w, err := os.Pipe()
 	if err != nil {
-		return fmt.Errorf("browser: %w", err)
+		return nil, fmt.Errorf("browser: %w", err)
 	}
 	defer func() { _ = r.Close() }()
 	p, err := supervise.Start(args, env, nil, w)
 	_ = w.Close()
 	if err != nil {
-		return fmt.Errorf("%w: Chromium could not be started: %w", ErrNoSandbox, err)
+		return nil, fmt.Errorf("%w: Chromium could not be started: %w", ErrNoSandbox, err)
 	}
 	found := make(chan struct{})
 	drained := make(chan struct{})
+	lines := &lastLines{}
 	go func() {
 		defer close(drained)
-		passOn(r, log, found)
+		watch(r, lines, found)
 	}()
 
 	var result error
@@ -114,23 +127,57 @@ func (l *launcher) checkSandbox(ctx context.Context, s settings.Settings, proxyA
 	case <-drained:
 	case <-time.After(drainWithin):
 	}
-	return result
+	return lines.get(), result
 }
 
-// passOn copies r to log as it comes, and closes found the first time a
-// line holds rendererSandbox. It reads to the end, however long a line
-// is, so Chromium never blocks on a full pipe.
-func passOn(r io.Reader, log io.Writer, found chan<- struct{}) {
-	br := bufio.NewReaderSize(r, 64<<10)
+// lastLines keeps the last tailLines lines it is given.
+type lastLines struct {
+	mu    sync.Mutex
+	lines []string
+}
+
+func (l *lastLines) add(line string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.lines) == tailLines {
+		l.lines = l.lines[1:]
+	}
+	l.lines = append(l.lines, line)
+}
+
+func (l *lastLines) get() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.lines)
+}
+
+// watch reads r to its end, however long a line is, so Chromium never
+// blocks on a full pipe; keeps each line in lines, cut to maxTailLine
+// bytes; and closes found the first time a line holds rendererSandbox.
+func watch(r io.Reader, lines *lastLines, found chan<- struct{}) {
+	br := bufio.NewReaderSize(r, maxTailLine)
 	seen := false
+	var line []byte
+	full := false // the line so far is cut short already
 	for {
 		chunk, err := br.ReadSlice('\n')
-		_, _ = log.Write(chunk)
+		chunk = bytes.TrimSuffix(chunk, []byte("\n"))
 		if !seen && bytes.Contains(chunk, []byte(rendererSandbox)) {
 			seen = true
 			close(found)
 		}
-		if err != nil && !errors.Is(err, bufio.ErrBufferFull) {
+		if !full {
+			line = append(line, chunk[:min(len(chunk), maxTailLine-len(line))]...)
+			full = len(line) == maxTailLine
+		}
+		switch {
+		case errors.Is(err, bufio.ErrBufferFull):
+			continue
+		case err == nil || len(line) > 0:
+			lines.add(strings.ToValidUTF8(string(line), "?"))
+		}
+		line, full = line[:0], false
+		if err != nil {
 			return
 		}
 	}

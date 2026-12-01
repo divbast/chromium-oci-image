@@ -199,6 +199,7 @@ func TestHandshakeStatusCodes(t *testing.T) {
 		starts   int32
 		retry    string
 		notFound string // a plain GET to this path instead
+		allow    bool   // ALLOW_IANA_RESTRICTED_ADDRESSES
 	}{
 		{name: "plain GET", notFound: "/", want: http.StatusNotFound, body: "This port takes Chrome DevTools Protocol connections over a websocket only.\n"},
 		{name: "discovery", notFound: "/json/version", want: http.StatusNotFound, body: "This port takes Chrome DevTools Protocol connections over a websocket only.\n"},
@@ -210,12 +211,17 @@ func TestHandshakeStatusCodes(t *testing.T) {
 		{name: "options before the slot", query: "token=" + token + "&foo=" + secretValue, busy: true, want: http.StatusBadRequest, body: "an option \"foo\" is not allowed\n", logged: "an option \"foo\" is not allowed", starts: 1},
 		{name: "busy", query: "token=" + token, busy: true, want: http.StatusServiceUnavailable, body: "Every browser slot is taken. Try again later.\n", logged: "every browser slot is taken", starts: 1, retry: "10"},
 		{name: "start fails", query: "token=" + token, fail: errors.New("browser: Chromium ended before it opened its DevTools port"), want: http.StatusBadGateway, body: "The browser could not be started.\n", logged: "its browser could not be started: browser: Chromium ended before it opened its DevTools port"},
+		{name: "private URL proxy", query: "token=" + token + "&--proxy-server=http://10.0.0.1:3128", busy: true, want: http.StatusBadRequest, body: "The proxy server in the connection URL is not on the public internet.\n", logged: "its proxy server is not on the public internet", starts: 1},
+		{name: "loopback URL proxy", query: "token=" + token + "&--proxy-server=socks5://[::1]:1080", want: http.StatusBadRequest, body: "The proxy server in the connection URL is not on the public internet.\n", logged: "its proxy server is not on the public internet"},
+		{name: "private URL proxy allowed", query: "token=" + token + "&--proxy-server=http://10.0.0.1:3128", allow: true, want: http.StatusSwitchingProtocols, starts: 1},
+		{name: "public URL proxy", query: "token=" + token + "&--proxy-server=http://93.184.215.14:3128", want: http.StatusSwitchingProtocols, starts: 1},
 		{name: "relayed", query: "token=" + token + "&--lang=de-DE&timeout=603000", want: http.StatusSwitchingProtocols, starts: 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			b := &browsers{devTools: echoDevTools(t), fail: c.fail}
 			s := testSettings()
+			s.AllowRestricted = c.allow
 			var log lockedBuffer
 			st := status.New(version)
 			h := newHandler(s, st, pool.NewPool(s), b.start, &log)
@@ -325,8 +331,8 @@ func serveConfig(t *testing.T, mode string, b *browsers, up chan<- [2]string) co
 const bootLine = "divbast-chromium: Chromium's sandbox cannot start: run the container with --security-opt seccomp=chromium-seccomp.json (print it with: divbast-chromium seccomp-profile)"
 
 // TestBootFailsWithoutSandbox: a Chromium that finds no sandbox stops
-// the launcher at boot, exit 1, with the one line naming the profile, and
-// nothing ever listens.
+// the launcher at boot, exit 1, with the one line naming the profile,
+// then what Chromium logged last, and nothing ever listens.
 func TestBootFailsWithoutSandbox(t *testing.T) {
 	t.Parallel()
 	up := make(chan [2]string, 1)
@@ -336,17 +342,9 @@ func TestBootFailsWithoutSandbox(t *testing.T) {
 	if code != 1 {
 		t.Errorf("serve exited %d, want 1", code)
 	}
-	var own []string
-	for line := range strings.Lines(stderr.String()) {
-		if strings.HasPrefix(line, "divbast-chromium:") {
-			own = append(own, strings.TrimSuffix(line, "\n"))
-		}
-	}
-	if len(own) != 1 || own[0] != bootLine {
-		t.Errorf("the launcher said %q, want exactly %q", own, bootLine)
-	}
-	if !strings.Contains(stderr.String(), "No usable sandbox!") {
-		t.Errorf("Chromium's own line did not reach the log: %q", stderr.String())
+	lines := strings.Split(strings.TrimSuffix(stderr.String(), "\n"), "\n")
+	if len(lines) != 2 || lines[0] != bootLine || !strings.Contains(lines[1], "No usable sandbox!") {
+		t.Errorf("the launcher said %q, want %q then Chromium's last line", lines, bootLine)
 	}
 	select {
 	case <-up:
@@ -502,5 +500,77 @@ func TestUsage(t *testing.T) {
 			stderr.String() != "usage: divbast-chromium serve|health|version|seccomp-profile\n" {
 			t.Errorf("%q: exited %d, printed %q", args, code, stderr.String())
 		}
+	}
+}
+
+// TestBootQuietOnSuccess: what the boot check's Chromium logs stays out
+// of the log when its sandbox starts: the launcher says so in its one
+// line, and serves.
+func TestBootQuietOnSuccess(t *testing.T) {
+	t.Parallel()
+	up := make(chan [2]string, 1)
+	cfg := serveConfig(t, "sandbox", &browsers{}, up)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var stdout, stderr lockedBuffer
+	done := make(chan int, 1)
+	go func() { done <- run(ctx, []string{"serve"}, &stdout, &stderr, &cfg) }()
+	select {
+	case <-up:
+	case code := <-done:
+		t.Fatalf("serve exited %d: %s", code, stderr.String())
+	case <-time.After(waitFor):
+		t.Fatal("serve never listened")
+	}
+	cancel()
+	if code := <-done; code != 0 {
+		t.Errorf("serve exited %d, want 0", code)
+	}
+	want := "divbast-chromium: Chromium " + version + " starts with its sandbox; serving the Chrome DevTools Protocol on 127.0.0.1:"
+	lines := strings.Split(strings.TrimSuffix(stderr.String(), "\n"), "\n")
+	if len(lines) != 1 || !strings.HasPrefix(lines[0], want) {
+		t.Errorf("serve logged %q, want only %q…", lines, want)
+	}
+}
+
+// TestTimeoutClosesConnection: once a connection's timeout= passes, its
+// websocket is closed, normally, saying why, its browser is stopped, and
+// the launcher logs one line.
+func TestTimeoutClosesConnection(t *testing.T) {
+	t.Parallel()
+	b := &browsers{devTools: echoDevTools(t)}
+	s := testSettings()
+	var log lockedBuffer
+	srv := httptest.NewServer(newHandler(s, status.New(version), pool.NewPool(s), b.start, &log))
+	t.Cleanup(srv.Close)
+	c, code, _, _ := dial(t, srv.URL, "token="+token+"&timeout=300")
+	if code != http.StatusSwitchingProtocols {
+		t.Fatalf("got %d", code)
+	}
+	echoes(t, c)
+	opened := time.Now()
+	ctx, cancel := context.WithTimeout(t.Context(), waitFor)
+	defer cancel()
+	_, _, err := c.Read(ctx)
+	if took := time.Since(opened); took < 250*time.Millisecond {
+		t.Errorf("closed after %s, before the timeout", took)
+	}
+	var ce websocket.CloseError
+	if !errors.As(err, &ce) || ce.Code != websocket.StatusNormalClosure || ce.Reason != "the connection's timeout of 300 ms passed" {
+		t.Errorf("read ended with %v, want a normal close saying the timeout passed", err)
+	}
+	deadline := time.Now().Add(waitFor)
+	for b.stopped.Load() != 1 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := b.stopped.Load(); got != 1 {
+		t.Errorf("%d browsers stopped, want 1", got)
+	}
+	want := "divbast-chromium: closed a connection from 127.0.0.1: its timeout of 300 ms passed\n"
+	for time.Now().Before(deadline) && !strings.Contains(log.String(), want) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := log.String(); got != want {
+		t.Errorf("logged %q, want %q", got, want)
 	}
 }

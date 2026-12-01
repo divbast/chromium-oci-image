@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -64,7 +65,7 @@ func serve(ctx context.Context, stderr io.Writer, cfg *config) int {
 		logger.Println("divbast-chromium: Chromium's version could not be read:", err)
 		return 1
 	}
-	if err = checkSandbox(ctx, cfg, s, stderr); err != nil {
+	if err = checkSandbox(ctx, cfg, s); err != nil {
 		if ctx.Err() != nil {
 			return 0
 		}
@@ -120,8 +121,10 @@ func serve(ctx context.Context, stderr io.Writer, cfg *config) int {
 
 // checkSandbox starts one Chromium, headless, its traffic going to an
 // egress filter of its own, to see a renderer start in its seccomp-bpf
-// sandbox. Its error is the one line serve stops on.
-func checkSandbox(ctx context.Context, cfg *config, s settings.Settings, stderr io.Writer) error {
+// sandbox. What that Chromium logs stays out of the log unless the check
+// fails: its error is then the one line serve stops on, followed by the
+// last lines Chromium logged, to tell why.
+func checkSandbox(ctx context.Context, cfg *config, s settings.Settings) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	f, err := egress.New(s.AllowRestricted, nil, nil)
@@ -132,12 +135,12 @@ func checkSandbox(ctx context.Context, cfg *config, s settings.Settings, stderr 
 	if err != nil {
 		return fmt.Errorf("divbast-chromium: the egress filter could not be started: %w", err)
 	}
-	err = browser.CheckSandbox(ctx, cfg.chromium, s, addr, stderr)
+	tail, err := browser.CheckSandbox(ctx, cfg.chromium, s, addr)
 	switch {
 	case errors.Is(err, browser.ErrNoSandbox):
-		return errors.New(noSandbox)
+		return withTail(noSandbox, tail)
 	case err != nil:
-		return fmt.Errorf("divbast-chromium: Chromium's sandbox could not be checked: %w", err)
+		return withTail(fmt.Sprintf("divbast-chromium: Chromium's sandbox could not be checked: %v", err), tail)
 	}
 	return nil
 }
@@ -166,4 +169,9 @@ func stop(ctx context.Context, within time.Duration, logger *log.Logger, h *hand
 		logger.Printf("divbast-chromium: stopping took longer than %s: some browsers may not have ended", within)
 	}
 	return ok
+}
+
+// withTail is line, followed by what Chromium logged last, a line each.
+func withTail(line string, tail []string) error {
+	return errors.New(strings.Join(append([]string{line}, tail...), "\n"))
 }

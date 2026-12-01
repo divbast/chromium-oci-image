@@ -85,6 +85,13 @@ this project's one record of LLM involvement.
   `TestSandboxUnderProfile` runs Chromium under the contract's exact
   confinement and the profile, and requires the page's DOM and at least
   one `Activated seccomp-bpf sandbox for process type: renderer` line
+- **Chromium sends nothing on its own.** Its fixed flags turn off its
+  background traffic, it opens on `about:blank`, and the two checks no
+  switch turns off, Google sign-in's account list and the components'
+  update check, go to names under `.invalid`, which the egress filter
+  refuses without a lookup or a log line. `TestIdleSessionStaysQuiet`
+  holds a session open, idle, on a network with no route out, and fails
+  on any connection the filter could not make
 - **Nothing may add a shell or a package manager to the final image.** The
   runtime is DHI's static image with glibc, and Chromium's packages bring
   no shell; the patching of what they do bring moves to the images'

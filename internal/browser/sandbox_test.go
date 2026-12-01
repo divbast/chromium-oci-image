@@ -4,45 +4,24 @@
 package browser
 
 import (
-	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 )
 
-// lockedBuffer is a buffer the sandbox check's reader and a test can use
-// at once.
-type lockedBuffer struct {
-	mu sync.Mutex
-	b  bytes.Buffer
-}
-
-func (l *lockedBuffer) Write(p []byte) (int, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.b.Write(p)
-}
-
-func (l *lockedBuffer) String() string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.b.String()
-}
-
 // TestCheckSandboxPasses: a Chromium that logs a renderer's seccomp-bpf
-// line passes, its stderr goes on to the log as it came, it ran with
+// line passes, it ran with
 // the launcher's flags, headless, plus those that log the line and load
 // one page, and nothing is left behind.
 func TestCheckSandboxPasses(t *testing.T) {
 	t.Parallel()
 	dir := fake(t, "sandbox")
-	var log lockedBuffer
-	if err := newLauncher(t, dir, StopGrace).checkSandbox(t.Context(), testSettings(), proxyAddr, &log); err != nil {
+	if _, err := newLauncher(t, dir, StopGrace).checkSandbox(t.Context(), testSettings(), proxyAddr); err != nil {
 		t.Fatalf("checkSandbox = %v, want nil", err)
 	}
 	r := recorded(t, dir)
@@ -56,6 +35,23 @@ func TestCheckSandboxPasses(t *testing.T) {
 		"--no-first-run",
 		"--disable-quic",
 		"--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+		"--disable-background-networking",
+		"--disable-component-update",
+		"--disable-component-extensions-with-background-pages",
+		"--disable-default-apps",
+		"--disable-domain-reliability",
+		"--disable-sync",
+		"--disable-client-side-phishing-detection",
+		"--disable-field-trial-config",
+		"--disable-breakpad",
+		"--no-pings",
+		"--no-default-browser-check",
+		"--no-service-autorun",
+		"--metrics-recording-only",
+		"--disable-search-engine-choice-screen",
+		"--disable-features=Translate,MediaRouter,DialMediaRouteProvider,OptimizationHints,NetworkTimeServiceQuerying",
+		"--gaia-url=https://gaia.invalid",
+		"--component-updater=url-source=https://components.invalid",
 		"--remote-debugging-address=127.0.0.1",
 		"--remote-debugging-port=0",
 		"--user-data-dir=" + p,
@@ -69,25 +65,39 @@ func TestCheckSandboxPasses(t *testing.T) {
 	if !slices.Equal(r.Argv, want) {
 		t.Errorf("argv\n got %q\nwant %q", r.Argv, want)
 	}
-	if got := log.String(); !strings.Contains(got, "Failed to connect to the bus\n") ||
-		!strings.Contains(got, rendererSandbox) {
-		t.Errorf("the log has %q, want Chromium's stderr as it came", got)
-	}
 	waitGone(t, r.Pid)
 	noProfile(t, p)
 }
 
 // TestCheckSandboxLongLine: a line longer than any buffer neither stops
-// the check nor blocks Chromium.
+// the check nor blocks Chromium, and is kept cut short.
 func TestCheckSandboxLongLine(t *testing.T) {
 	t.Parallel()
 	dir := fake(t, "longline")
-	var log lockedBuffer
-	if err := newLauncher(t, dir, StopGrace).checkSandbox(t.Context(), testSettings(), proxyAddr, &log); err != nil {
+	tail, err := newLauncher(t, dir, StopGrace).checkSandbox(t.Context(), testSettings(), proxyAddr)
+	if err != nil {
 		t.Fatalf("checkSandbox = %v, want nil", err)
 	}
-	if got := log.String(); !strings.Contains(got, strings.Repeat("x", 256<<10)+"\n") {
-		t.Errorf("the long line did not reach the log whole")
+	if len(tail) == 0 || tail[0] != strings.Repeat("x", maxTailLine) {
+		t.Errorf("the long line was not kept, cut to %d bytes: %d lines", maxTailLine, len(tail))
+	}
+}
+
+// TestCheckSandboxTail: what the check keeps of Chromium's stderr is its
+// last tailLines lines, in order, without their line ends.
+func TestCheckSandboxTail(t *testing.T) {
+	t.Parallel()
+	dir := fake(t, "manylines")
+	tail, err := newLauncher(t, dir, StopGrace).checkSandbox(t.Context(), testSettings(), proxyAddr)
+	if !errors.Is(err, ErrNoSandbox) {
+		t.Fatalf("checkSandbox = %v, want ErrNoSandbox", err)
+	}
+	want := make([]string, 0, tailLines)
+	for i := 50 - tailLines + 1; i <= 50; i++ {
+		want = append(want, "line "+strconv.Itoa(i))
+	}
+	if !slices.Equal(tail, want) {
+		t.Errorf("tail\n got %q\nwant %q", tail, want)
 	}
 }
 
@@ -100,13 +110,12 @@ func TestCheckSandboxRefuses(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			dir := fake(t, mode)
-			var log lockedBuffer
-			err := newLauncher(t, dir, StopGrace).checkSandbox(t.Context(), testSettings(), proxyAddr, &log)
+			tail, err := newLauncher(t, dir, StopGrace).checkSandbox(t.Context(), testSettings(), proxyAddr)
 			if !errors.Is(err, ErrNoSandbox) {
 				t.Fatalf("checkSandbox = %v, want ErrNoSandbox", err)
 			}
-			if mode == "nosandbox" && !strings.Contains(log.String(), "No usable sandbox!") {
-				t.Errorf("the log has %q, want Chromium's own line", log.String())
+			if mode == "nosandbox" && (len(tail) != 1 || !strings.Contains(tail[0], "No usable sandbox!")) {
+				t.Errorf("the tail is %q, want Chromium's own line", tail)
 			}
 			r := recorded(t, dir)
 			waitGone(t, r.Pid)
@@ -123,8 +132,7 @@ func TestCheckSandboxTimeout(t *testing.T) {
 	dir := fake(t, "noport")
 	s := testSettings()
 	s.StartTimeout = 300 * time.Millisecond
-	var log lockedBuffer
-	err := newLauncher(t, dir, 100*time.Millisecond).checkSandbox(t.Context(), s, proxyAddr, &log)
+	_, err := newLauncher(t, dir, 100*time.Millisecond).checkSandbox(t.Context(), s, proxyAddr)
 	if err == nil || errors.Is(err, ErrNoSandbox) {
 		t.Fatalf("checkSandbox = %v, want a timeout", err)
 	}

@@ -16,6 +16,9 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
+
+	"github.com/coder/websocket"
 
 	"github.com/divbast/chromium-oci-image/internal/egress"
 	"github.com/divbast/chromium-oci-image/internal/options"
@@ -43,6 +46,7 @@ const (
 	bodyQuery        = "The connection URL's query could not be read."
 	bodyBusy         = "Every browser slot is taken. Try again later."
 	bodyStart        = "The browser could not be started."
+	bodyProxy        = "The proxy server in the connection URL is not on the public internet."
 )
 
 // errTooManyContexts is newFilter's error past maxContextFilters.
@@ -112,6 +116,18 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	// The connection's own egress filter, which chains to the proxy the
+	// URL names, if any: that proxy is checked now, once, so a client
+	// that names one off the public internet is told so at once
+	filter, err := egress.New(h.s.AllowRestricted, o.Proxy, nil)
+	if err != nil {
+		h.refuse(w, http.StatusBadRequest, err.Error(), from, err.Error())
+		return
+	}
+	if err = filter.CheckProxy(ctx); err != nil {
+		h.refuse(w, http.StatusBadRequest, bodyProxy, from, "its proxy server is not on the public internet")
+		return
+	}
 	release, err := h.pool.Acquire(ctx)
 	switch {
 	case errors.Is(err, pool.ErrBusy):
@@ -128,7 +144,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	proxyAddr, err := h.listenFilter(ctx, o.Proxy, nil)
+	proxyAddr, err := filter.Listen(ctx)
 	if err != nil {
 		h.log.Printf("divbast-chromium: the egress filter for a connection from %s could not be started: %v", from, err)
 		http.Error(w, bodyStart, http.StatusBadGateway)
@@ -160,7 +176,21 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return h.listenFilter(ctx, upstream, bypass)
 	}
-	if err := relay.Serve(ctx, client, devTools, newFilter); err != nil {
+	var timedOut atomic.Bool
+	if o.Timeout > 0 {
+		ms := o.Timeout.Milliseconds()
+		timer := time.AfterFunc(o.Timeout, func() {
+			timedOut.Store(true)
+			// A limit the client set itself: a normal close, saying which
+			_ = client.Close(websocket.StatusNormalClosure, fmt.Sprintf("the connection's timeout of %d ms passed", ms))
+		})
+		defer timer.Stop()
+	}
+	err = relay.Serve(ctx, client, devTools, newFilter)
+	switch {
+	case timedOut.Load():
+		h.log.Printf("divbast-chromium: closed a connection from %s: its timeout of %d ms passed", from, o.Timeout.Milliseconds())
+	case err != nil:
 		h.log.Printf("divbast-chromium: closed a connection from %s: %v", from, err)
 	}
 }

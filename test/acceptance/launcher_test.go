@@ -47,7 +47,7 @@ const noSandboxLine = "divbast-chromium: Chromium's sandbox cannot start: run th
 // TestBootFailsWithoutProfile starts the launcher under the engine's
 // default seccomp filter, which refuses what Chromium's namespace sandbox
 // needs: it exits 1, with the one line naming the profile, and nothing
-// else of its own.
+// else of its own, then the last lines its boot Chromium logged.
 func TestBootFailsWithoutProfile(t *testing.T) {
 	t.Parallel()
 	e, image := underTest(t)
@@ -69,6 +69,11 @@ func TestBootFailsWithoutProfile(t *testing.T) {
 	harness.Equal(checks, "the launcher exits 1 without the profile", 1, res.Code)
 	checks.True("the launcher says only that the sandbox cannot start, and how to start it",
 		len(own) == 1 && own[0] == noSandboxLine, fmt.Sprintf("its lines %q", own))
+	out := string(res.Stdout) + string(res.Stderr)
+	_, after, _ := strings.Cut(out, noSandboxLine+"\n")
+	n := strings.Count(after, "\n")
+	checks.True("Chromium's last lines follow, at most 20, and nothing of Chromium's comes before",
+		strings.HasPrefix(out, noSandboxLine) && n >= 1 && n <= 20, fmt.Sprintf("%d lines after it; the log starts %.80q", n, out))
 }
 
 // TestSeccompProfileInImage: the image's seccomp-profile prints the
