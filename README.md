@@ -1,170 +1,828 @@
 <!-- SPDX-License-Identifier: BSD-2-Clause -->
 <!-- SPDX-FileCopyrightText: 2026 Aryan Ameri <github@aryan.ameri.coffee> -->
 
-# oci-image-template
+# chromium-oci-image
 
-A minimal working divbast app: one page, served by a stdlib Go server, in
-an image that runs at zero Linux capabilities, with no new privileges, on a
-read-only root filesystem as a non-root user. It goes through divbast/ci's shared pipeline exactly as
-a real app does: lint, a build for amd64 and arm64, the confinement
-contract and its own acceptance suite under Docker and rootless Podman, a
-vulnerability scan, and a daily rehearsed publish.
+Debian's Chromium in a container image that runs with no Linux
+capabilities, no new privileges, a read-only root filesystem and a
+non-root user, and still keeps both of Chromium's sandbox layers. Other
+programs, such as changedetection.io, connect to it over the Chrome
+DevTools Protocol, as they connect to sockpuppetbrowser.
 
-Every new divbast image repository starts as a copy of this one, whatever
-its app is written in. A Go app keeps the Go core. A PHP app served by
-FrankenPHP moves the PHP layer, `layers/php`, into place: the same page as
-a FrankenPHP app, linted here but not built. A .NET app moves the .NET
-layer, `layers/dotnet`, into place: the same page again, from ASP.NET Core,
-also linted here but not built. A Python app moves the Python layer,
-`layers/python`, into place: the same page from Python's standard
-library, linted here and not built either. A Node app moves the Node
-layer, `layers/node`, into place: the same page from Node's standard
-library, run by a Go PID 1, and likewise linted but not built.
-[Making a new app](#making-a-new-app) lists what to change, in order.
-
-Its publish job rehearses: it runs every step of a real publish against a
-registry it starts inside the job, so nothing reaches ghcr.io and there is
-no image to pull. [Publishing](#publishing) says how.
-
-## Base
-
-The image is one static Go binary, `/usr/local/bin/template`, on
-[distroless](https://github.com/GoogleContainerTools/distroless)'s
-`static-debian13`, which holds nothing else but CA certificates, time zones
-and the `nonroot` user. The binary is built in a `golang` stage, at the
-newest stable Go, with the standard library alone. Both images are pinned by
-digest, and CI builds nothing until it has checked that the distroless
-project signed the runtime's digest.
-
-The PHP layer runs [FrankenPHP](https://github.com/php/frankenphp) instead:
-PHP 8.5 and Caddy in one binary, built by
-[divbast/frankenphp](https://github.com/divbast/frankenphp) and copied in
-by digest, on `cc-debian13`, as divbast's PHP apps do.
-
-The .NET layer runs a framework-dependent ASP.NET Core app on
-[Docker Hardened Images](https://docs.docker.com/dhi/)' ASP.NET Core
-runtime, which holds the .NET runtime, ICU and OpenSSL, and no shell or
-package manager. The app is built in their .NET SDK image, and its health
-probe, a static Go binary on the standard library, in their Go image. All
-three are pinned by digest, and CI checks Docker's signature on each before
-the lint runs any of them.
-
-The Python layer runs a Python app on Docker Hardened Images' Python
-runtime, which holds Python and no shell or package manager, from a venv
-built in their Python `-dev` image. The venv's packages come from hash
-locks, `python/requirements.lock` and `python/build.lock`, which
-`go run ./cmd/divbast-pins` writes from `python/requirements.in` and
-`python/pins.txt`: every file is fetched by its sha256 first, then, with
-no network, the pure packages install from their wheels and the ones
-with C or Rust code build from source. The demo needs none. Its health
-probe is a static Go binary on the standard library, built in their Go
-image. All three are pinned by digest, and CI checks Docker's signature
-on each before the lint reads any of them.
-
-The Node layer runs a Node app on Docker Hardened Images' Node 22
-runtime, which holds Node and no shell or package manager, with its
-dependencies installed in their Node `-dev` image by the pnpm its
-`package.json` names, pinned by version and by the registry's sha512:
-fetched by the lockfile's hashes, then installed with no network and no
-install script run. Native modules, which the demo has none of, are
-built there from source against the image's own Node headers, by blocks
-the Containerfile keeps commented until an app enables them. PID 1 is a
-static Go binary on the standard library, `divbast-template`, built in
-their Go image: it checks the `/config` volume, runs Node, passes a stop
-on to it, and is the health probe. All three images are pinned by
-digest, and CI checks Docker's signature on each before the lint reads
-any of them.
+The image is to be published as `ghcr.io/divbast/chromium`; it is not
+published yet. Its program, `divbast-chromium`, takes DevTools
+connections on port 3000 and starts one sandboxed Chromium for each
+connection, which it stops when the connection ends. The image needs a
+seccomp profile of its own, `chromium-seccomp.json`. Without it, the
+image stops at start and says so in one line.
 
 ## Container Features
 
 | Property | Value |
 |---|---|
 | Capabilities | none (`--cap-drop ALL`) |
-| Privileges | no new ones (`--security-opt no-new-privileges`), under the engine's seccomp filter |
+| Privileges | no new ones (`--security-opt no-new-privileges`) |
+| Seccomp | the image's own profile, `chromium-seccomp.json`, which you must pass; see [The seccomp profile](#the-seccomp-profile) |
 | Root filesystem | read-only |
 | User | uid/gid 65532 (`nonroot`) |
-| Port | 8080 (the page), 8081 (health, do not publish), and nothing else listens |
-| tmpfs required | `/tmp`, 16 MiB, which nothing can run from (`--tmpfs /tmp:size=16m,noexec,nosuid,nodev`) |
-| Volume | none |
-| Processes | one: the app, `template serve`, as PID 1 |
+| Port | 3000, Chrome DevTools Protocol connections over a websocket, with a token |
+| Status endpoint | 127.0.0.1:3001, inside the container alone, for the health check; never publish it |
+| tmpfs required | `/tmp`, 2 GiB, which nothing can run from (`--tmpfs /tmp:rw,noexec,nosuid,nodev,size=2g`) |
+| Volumes | none |
+| Processes | PID 1, `divbast-chromium serve`, and one Chromium for each open connection, with an Xvfb beside it when the connection asks for a window |
 | Shell in image | none |
 | Package manager | none |
-| Outbound network | none |
-| Healthy | the shipped probe: `/healthz` 200 **and** `GET /` from loopback exactly `Hello from oci-image-template` |
+| Outbound network | only what a client's pages ask for, through the image's own filter; Chromium sends nothing on its own |
+| Healthy | the shipped probe, `divbast-chromium health`: the launcher answers, and its last Chromium start worked |
+| Stopping | on SIGTERM, it closes every connection, stops every Chromium and exits 0, within 8 seconds |
 
-The app writes nothing, so `/tmp` stays empty: the contract grants one
-tmpfs, and 16 MiB is what the acceptance suite gives every container it
-runs.
+The numbers a connection meets:
 
-Nothing in the image opens a connection out.
+| Limit | Value |
+|---|---|
+| Browsers at once | `MAX_CONCURRENT_CHROME_PROCESSES`, 10 unless you set it |
+| Wait for a free browser | `CONNECTION_QUEUE_TIMEOUT`, 120 seconds unless you set it |
+| Time to start a browser | `CHROME_START_TIMEOUT`, 25 seconds unless you set it |
+| A connection's own time limit | `timeout=` in its URL, up to 1 hour |
+| Browser contexts with a proxy of their own | 64 for one connection |
+| Window size | up to 16384 × 16384 pixels |
+| A request through the filter that passes no data | closed after 5 minutes |
+| A browser's time to stop | 3 seconds after SIGTERM, for Chromium and its Xvfb together, then they are killed |
 
 ## Running
 
-There is no published image, so build one first, with Podman to match the
-command below: `just setup`, then `ENGINE=podman just build`, which tags it
-`localhost/oci-image-template:dev`.
+Pull `ghcr.io/divbast/chromium:latest`, which follows the newest Chromium
+in Docker Hardened Images' Playwright image, or a tag that names one
+Chromium version, such as `:156.0.8078.114`. To build it yourself:
+`docker login dhi.io`, since every image the build starts from is Docker
+Hardened, then `just setup`, then `just build`, which tags it
+`localhost/chromium:dev`.
+
+Every example below:
+
+- passes the seccomp profile, `chromium-seccomp.json`, from the folder it
+  runs in;
+- gives the token as a file, from the engine's secrets, and never on a
+  command line;
+- gives `/tmp` 2 GiB, which nothing can run from;
+- runs read-only, as uid 65532, with no capabilities and no new
+  privileges;
+- does not publish port 3000 on the host. Only the program that uses the
+  browser needs to reach it, over a network the two share.
+
+### The seccomp profile
+
+Chromium's sandbox has two layers. The outer one puts each page's
+process in namespaces of its own, inside an empty directory; the inner
+one, seccomp-bpf, limits the system calls each of those processes can
+make. With no capabilities, the outer layer needs three system calls that
+the default seccomp filters of Docker and Podman refuse: `clone` with the
+namespace flags, `unshare` and `chroot`. So under those filters Chromium
+cannot start its sandbox, and it never runs without one.
+
+[`chromium-seccomp.json`](chromium-seccomp.json) is Docker's default
+profile with one rule added, which allows those three calls and nothing
+else. The image holds the same file. To get the copy that matches the
+image you run, print it from that image:
 
 ```bash
-podman run -d --name oci-image-template \
-  --cap-drop ALL --read-only --read-only-tmpfs=false \
-  --security-opt no-new-privileges \
-  --user 65532:65532 \
-  --tmpfs /tmp:size=16m,noexec,nosuid,nodev \
-  -p 8080:8080 \
-  localhost/oci-image-template:dev
+docker run --rm --entrypoint /usr/local/bin/divbast-chromium \
+  ghcr.io/divbast/chromium:latest seccomp-profile > chromium-seccomp.json
 ```
 
-`--read-only-tmpfs=false` is Podman's alone: without it, Podman mounts
-writable tmpfs of its own at `/run`, `/var/tmp` and elsewhere beside the
-read-only root. Docker takes the same command without it.
+Newer images also say which commit of this repository they were built
+from, in the label `org.opencontainers.image.revision`; older images
+carry no such label. Read it from an image you have pulled, then fetch
+the profile from that commit:
 
-What is served on 8080 is an allowlist: `/`, the page,
-`Hello from oci-image-template`. Everything else is a 404 with an empty
-body. The acceptance suite checks the page, `/index.php`, `/healthz` and a
-path nothing names.
+```bash
+docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' \
+  ghcr.io/divbast/chromium:latest
+podman image inspect --format '{{ index .Labels "org.opencontainers.image.revision" }}' \
+  ghcr.io/divbast/chromium:latest
+```
 
-Each request is logged to stdout as JSON. A stop ends the server at once:
-it takes SIGTERM, finishes what it is answering within 5 seconds, and exits
-0.
+The profile is then at
+`https://raw.githubusercontent.com/divbast/chromium-oci-image/<revision>/chromium-seccomp.json`,
+with the label's value in place of `<revision>`. Printing it from the
+image, as above, needs no network and works with every image.
+
+Print it again when you move to a new image: a new image can come with a
+new profile, when Docker's default profile changes. The host's kernel must
+also allow user namespaces, which the outer layer is made of.
+
+Without the profile, the image stops at start, with this line in its log:
+
+    divbast-chromium: Chromium's sandbox cannot start: run the container with --security-opt seccomp=chromium-seccomp.json (print it with: divbast-chromium seccomp-profile)
+
+### The token
+
+Every connection must carry the token, as `token=` in its URL. The
+launcher refuses to start without one, and refuses a token shorter than
+32 characters. Give it as a file, in `CHROMIUM_TOKEN_FILE`; `CHROMIUM_TOKEN`
+takes it as a value too, but a value can be read by anyone who can
+inspect the container. Set only one of the two: with both set, the
+launcher refuses to start. The file holds the token and nothing else;
+one newline at its end is allowed, and a stray carriage return or a
+byte-order mark stops the start.
+
+Make one with, for example:
+
+```bash
+mkdir -p secrets
+openssl rand -hex 32 > secrets/chromium-token
+```
+
+The client connects to `ws://chromium:3000/?token=<the token>`. The
+changedetection.io image (not published yet) makes that address itself,
+from the same token file, named in its own `CHROMIUM_TOKEN_FILE`, and the
+browser's name and port, so both containers read one file and no address
+is written anywhere.
+
+**changedetection.io shows the token.** It writes the whole browser URL,
+token included, to its own log, and shows it to every user who is logged
+in to it, on its settings pages. The token therefore keeps other programs
+on the network away from the browser, but not changedetection.io's own
+users, nor anyone who can read its log. Put the browser on a network that
+only changedetection.io shares, as the Compose example below does, and
+treat changedetection.io's log as holding the token.
+
+### Docker
+
+```bash
+docker network create --internal browser
+docker run -d --name chromium --network browser \
+  --cap-drop ALL --read-only \
+  --security-opt no-new-privileges \
+  --security-opt seccomp=chromium-seccomp.json \
+  --user 65532:65532 \
+  --tmpfs /tmp:rw,noexec,nosuid,nodev,size=2g \
+  -v "$PWD/secrets/chromium-token:/run/secrets/chromium-token:ro" \
+  -e CHROMIUM_TOKEN_FILE=/run/secrets/chromium-token \
+  ghcr.io/divbast/chromium:latest
+```
+
+`docker run` has no secrets outside Swarm, so the token file is mounted
+read-only, and must be readable by 65532: as root,
+`chown 65532:65532 secrets/chromium-token` and
+`chmod 0400 secrets/chromium-token`. With rootless Docker or Podman,
+uid 65532 in the container is another uid on the host, so a file chowned
+to 65532 stays unreadable; see [Rootless engines](#rootless-engines). An
+`--internal` network has no
+route out, so a browser on it can load only pages on that network. For
+pages on the internet, connect the container to a network that has a
+route out as well. Docker runs the image's `HEALTHCHECK` itself.
+
+### Podman
+
+```bash
+podman secret create chromium-token ./secrets/chromium-token
+podman run -d --name chromium \
+  --cap-drop ALL --read-only --read-only-tmpfs=false \
+  --security-opt no-new-privileges \
+  --security-opt seccomp=chromium-seccomp.json \
+  --user 65532:65532 \
+  --tmpfs /tmp:rw,noexec,nosuid,nodev,size=2g \
+  --secret chromium-token \
+  -e CHROMIUM_TOKEN_FILE=/run/secrets/chromium-token \
+  --health-cmd '["/usr/local/bin/divbast-chromium","health"]' \
+  ghcr.io/divbast/chromium:latest
+```
+
+Podman mounts the secret at `/run/secrets/chromium-token`.
+`--read-only-tmpfs=false` and `--health-cmd` are Podman's alone. Without
+the first, Podman mounts writable tmpfs of its own at `/run`, `/var/tmp`
+and elsewhere beside the read-only root. Without the second, Podman never
+runs the image's health check: Podman reads no `HEALTHCHECK` from an
+image published as an OCI index, as divbast's images are. Give it in exec
+form, as above, since the image has no shell to run a command given as
+one string.
+
+As a Quadlet, in `~/.config/containers/systemd/chromium.container`, with
+the profile in `~/.config/containers/chromium-seccomp.json`:
+
+```ini
+[Container]
+Image=ghcr.io/divbast/chromium:latest
+User=65532
+Group=65532
+DropCapability=ALL
+NoNewPrivileges=true
+SeccompProfile=%h/.config/containers/chromium-seccomp.json
+ReadOnly=true
+ReadOnlyTmpfs=false
+Tmpfs=/tmp:rw,noexec,nosuid,nodev,size=2g
+Secret=chromium-token
+Environment=CHROMIUM_TOKEN_FILE=/run/secrets/chromium-token
+HealthCmd=["/usr/local/bin/divbast-chromium","health"]
+
+[Install]
+WantedBy=default.target
+```
+
+### Compose, with changedetection.io
+
+The changedetection.io image (not published yet) is to be published as
+`ghcr.io/divbast/changedetection`, and its own README will give its
+settings in full. Its service below is a sketch of how the two fit
+together: it reads the browser's token from the same secret, and finds
+the browser by the name `chromium` on port 3000.
+
+```yaml
+services:
+  changedetection:
+    image: ghcr.io/divbast/changedetection:latest
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      # The same token as the browser's, from the same secret: the image
+      # makes the browser's address from it
+      CHROMIUM_TOKEN_FILE: /run/secrets/chromium-token
+      # To watch a page on your own network, uncomment this here and on
+      # the chromium service below: both must allow it
+      # ALLOW_IANA_RESTRICTED_ADDRESSES: "true"
+    secrets: [chromium-token]
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev
+    volumes:
+      - changedetection-data:/datastore
+    ports:
+      - "127.0.0.1:5000:5000"
+    networks: [default, browser]
+
+  chromium:
+    image: ghcr.io/divbast/chromium:latest
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=./chromium-seccomp.json
+    environment:
+      CHROMIUM_TOKEN_FILE: /run/secrets/chromium-token
+      # ALLOW_IANA_RESTRICTED_ADDRESSES: "true"
+    secrets: [chromium-token]
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=2g
+    networks: [browser, internet]
+
+networks:
+  # The browser's network: changedetection.io and the browser, nothing
+  # else, so no other program can reach the browser
+  browser:
+    internal: true
+  # The way out to the internet, for the pages the browser loads
+  internet: {}
+
+secrets:
+  # The token, which both services read
+  chromium-token:
+    file: ./secrets/chromium-token
+
+volumes:
+  changedetection-data:
+```
+
+- Compose mounts the secret's file as it is, at
+  `/run/secrets/chromium-token`, in both containers, and does not change
+  its owner or its mode, so the file on the host must be readable by
+  65532, which both images run as: as root,
+  `chown 65532:65532 secrets/chromium-token` and
+  `chmod 0400 secrets/chromium-token`. With rootless Docker or Podman,
+  see [Rootless engines](#rootless-engines) instead.
+- No token is written in the Compose file. [The token](#the-token) says
+  who can still see it.
+- Port 3000 is not published: changedetection.io reaches the browser over
+  the `browser` network, by the name `chromium`.
+- changedetection.io's `/tmp` size is given in its own README.
+
+### Rootless engines
+
+A rootless engine maps the container's users to other users on the
+host, so uid 65532 in the container is not uid 65532 on the host, and a
+file chowned to 65532 cannot be read inside. A Podman secret, as in the
+Podman example, needs no step. For a file mounted from the host, or a
+Compose secret, give the file to the user 65532 maps to:
+
+- with rootless Podman, `podman unshare chown 65532:65532
+  secrets/chromium-token`, which runs `chown` inside Podman's mapping;
+- with rootless Docker, the same host user: the first number for your
+  user in `/etc/subuid`, plus 65531. With `admin:100000:65536` there,
+  that is `sudo chown 165531:165531 secrets/chromium-token`.
+
+Keep the file's mode at `0400` either way.
+
+### Kubernetes
+
+The profile is a `Localhost` seccomp profile. Put
+`chromium-seccomp.json` on every node that may run the pod, in the
+kubelet's seccomp folder, `/var/lib/kubelet/seccomp/` unless your
+cluster sets another, here as `profiles/chromium-seccomp.json`. Make the
+Secret from the token file, so that no token is written in the manifest:
+
+```bash
+kubectl create secret generic chromium-token \
+  --from-file=chromium-token=./secrets/chromium-token
+```
+
+```yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: chromium
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: chromium}
+  template:
+    metadata:
+      labels: {app: chromium}
+    spec:
+      securityContext:
+        runAsUser: 65532
+        runAsGroup: 65532
+        runAsNonRoot: true
+        fsGroup: 65532
+        seccompProfile:
+          type: Localhost
+          localhostProfile: profiles/chromium-seccomp.json
+      containers:
+        - name: chromium
+          image: ghcr.io/divbast/chromium:latest
+          env:
+            - name: CHROMIUM_TOKEN_FILE
+              value: /run/secrets/chromium/chromium-token
+          ports:
+            - {name: cdp, containerPort: 3000}
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            - {name: token, mountPath: /run/secrets/chromium, readOnly: true}
+          startupProbe:
+            exec:
+              command: ["/usr/local/bin/divbast-chromium", "health"]
+            periodSeconds: 2
+            timeoutSeconds: 10
+            failureThreshold: 30
+          livenessProbe:
+            exec:
+              command: ["/usr/local/bin/divbast-chromium", "health"]
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 3
+      volumes:
+        - name: tmp
+          emptyDir: {medium: Memory, sizeLimit: 2Gi}
+        - name: token
+          secret:
+            secretName: chromium-token
+            defaultMode: 0440
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: chromium
+spec:
+  selector: {app: chromium}
+  ports:
+    - {name: cdp, port: 3000, targetPort: cdp}
+```
+
+- `fsGroup` and `defaultMode: 0440` let group 65532, which the image
+  runs as, read the token, and no one else.
+- An `emptyDir` cannot be mounted `noexec`, as the `--tmpfs` above is.
+  With `medium: Memory`, what `/tmp` holds counts as the pod's memory.
+- A NetworkPolicy that lets only changedetection.io's pods reach port
+  3000 does what the Compose example's `browser` network does.
+
+### Memory
+
+Each open connection runs a whole Chromium. On a test page with eight
+large images and a full-page screenshot, one connection took about
+1.5 GB of memory at its peak, and ten at once about 14 GB. Pages differ,
+so watch your own, and lower `MAX_CONCURRENT_CHROME_PROCESSES` on a small
+host: a connection past the limit waits for a free browser rather than
+starting one. `/tmp` is memory too: 2 GiB is about twice the most that
+ten connections at once were seen to write there.
+
+## Settings
+
+The launcher reads these from its environment. The names and defaults
+are sockpuppetbrowser's, so a setup written for it carries over, except
+for the token and the one setting divbast adds,
+`ALLOW_IANA_RESTRICTED_ADDRESSES`.
+
+| Variable | Default | What it does |
+|---|---|---|
+| `CHROMIUM_TOKEN_FILE` | none | the file that holds the token; see [The token](#the-token) |
+| `CHROMIUM_TOKEN` | none | the token itself, in place of a file; set only one of the two, or the launcher refuses to start |
+| `MAX_CONCURRENT_CHROME_PROCESSES` | `10` | how many browsers may run at once, from 1 to 65536 |
+| `CONNECTION_QUEUE_TIMEOUT` | `120` | how many seconds a connection waits for a free browser, then is refused with 503 and `Retry-After: 10`; 0 refuses at once |
+| `DROP_EXCESS_CONNECTIONS` | `false` | `true` refuses a connection at once, with 503, when every browser is taken |
+| `CHROME_START_TIMEOUT` | `25` | how many seconds a browser has to start |
+| `CHROME_HEADFUL` | `false` | `true` runs every browser with a window, on a virtual display; see [Windows](#windows) |
+| `SCREEN_WIDTH`, `SCREEN_HEIGHT` | none | the window size, in pixels, for a connection that asks for none; set both or neither, each up to 16384 |
+| `ALLOW_IANA_RESTRICTED_ADDRESSES` | `false` | `true` lets pages reach addresses that are not on the public internet; see [Local pages](#local-pages) |
+
+The seconds may have a fraction, such as `0.5`, up to 3600. A bad value
+stops the start, with one line naming the variable.
+
+## Connections
+
+A client connects to `ws://<host>:3000/?token=<token>`, on any path, as
+Playwright's `connect_over_cdp` and pyppeteer's `connect` do. The URL
+may carry these options too, and no others:
+
+| Option | What it does |
+|---|---|
+| `--window-size=W,H` | the window size, each from 1 to 16384 |
+| `--user-agent=...` | the browser's user agent |
+| `--lang=...` | the browser's language, as a tag such as `de-DE` |
+| `--proxy-server=...` | a proxy for every page, `http://`, `https://` or `socks5://` host and port; see [Proxies](#proxies) |
+| `timeout=...` | how many milliseconds the connection may last, up to 3600000, one hour |
+| `headful=true` | this connection's browser gets a window |
+
+Any other option, an option given twice, or a value out of range is
+refused with 400, and the log names the option, never its value. A
+missing or wrong token is refused with 401. When `timeout=` passes, the
+launcher closes the connection with a normal close whose reason names
+the timeout, and stops its browser.
+
+Some DevTools commands are refused with an error, because they would
+open a way out of the browser that the launcher cannot see, or carry
+commands it cannot read: a session that is not flattened, a command sent
+inside another, a DevTools window, an extension, and a port opened by
+the browser. Playwright and pyppeteer, as changedetection.io uses them,
+send none of these.
+
+### Windows
+
+With `CHROME_HEADFUL=true`, or `headful=true` in one connection's URL,
+the browser runs with a window, on an Xvfb display of its own, which
+stops with it. The display takes no network connections: it listens on
+no TCP port and no abstract socket, only on its socket file in `/tmp`,
+and it lets in only that browser. Some sites treat a browser without a
+window differently; otherwise there is no need for one.
+
+### Proxies
+
+A client can send its pages through a proxy in two ways:
+
+- `--proxy-server=` in the connection URL, for every page of that
+  connection, as changedetection.io's pyppeteer fetcher does;
+- `proxyServer` in a new browser context, as changedetection.io's
+  Playwright fetcher does, for that context's pages, with
+  `proxyBypassList` naming the hosts to reach without the proxy.
+
+Either way the proxy's own address must be on the public internet,
+unless [local pages](#local-pages) are allowed. The proxy then decides
+where each request goes, and looks each name up itself; the image checks
+only the proxy's address.
+
+A proxy may ask for a user name and password, the usual way (Basic).
+Give them in changedetection.io's proxy settings, as for any proxy. The
+browser then asks changedetection.io for them when the proxy asks, and
+the image passes them to that proxy alone: never to a site, and never
+to the log. A proxy that asks for a login another way, such as Digest
+or NTLM, does not work through this image.
+A user name or password written in `--proxy-server=` is refused; it
+belongs in changedetection.io's settings. When the proxy refuses the
+login, the page fails to load and the log says so, without the password.
+
+`proxyBypassList` takes Chromium's own rules, separated by commas or
+semicolons:
+
+- a host name, with `*` as a wildcard, such as `example.com`,
+  `*.example.com` or `x.*.y.com`, and `.example.com` for
+  `*.example.com`;
+- an IP address, IPv6 in brackets;
+- either of those with `:port`, and with `http://` before it, for plain
+  `http://` requests alone, or `https://`, for `https://` and `wss://`;
+- an address range, such as `192.168.0.0/16`;
+- `<local>`, a host with no dot in its name;
+- `<-loopback>`, which sends loopback through the proxy too.
+
+Chromium also has rules of its own, which apply whatever the list says:
+it never sends `localhost`, `127.0.0.1` and the like, link-local
+addresses or `0.0.0.0` to a proxy, but straight to them. `<-loopback>`
+turns those rules off, so that such addresses go to the proxy like any
+other. Playwright puts `<-loopback>` first on every list it sends. The
+image's filter reads the rules as Chromium does, and checks every
+address it sends direct, so a loopback address the rules send direct is
+still refused, unless [local pages](#local-pages) are allowed.
+
+The two ways to name a proxy follow the same rules:
+
+- a proxy in a browser context goes with that context's
+  `proxyBypassList`, read as above;
+- a proxy in the connection URL, `--proxy-server=`, has no list, so
+  Chromium's own rules alone apply to it: `localhost`, loopback,
+  link-local addresses and `0.0.0.0` go past the proxy, to the filter,
+  which refuses them unless local pages are allowed; everything else
+  goes to the proxy.
+
+It refuses any other scheme, such as `ws://`, a scheme on an address
+range, the `?` wildcard, `\` escapes, and an IPv4 address written in any
+form but four plain numbers: the browser context is then not made, and
+the client gets an error. The hosts the list names are reached directly,
+and checked as any direct request is.
+
+### Local pages
+
+By default, the browser reaches only addresses on the public internet.
+It refuses the addresses changedetection.io itself refuses by default:
+loopback, private networks such as `192.168.0.0/16`, link-local
+addresses and the other special-purpose ranges. It refuses them whether
+a page asks for one directly, by a name that resolves to one, through a
+redirect, as an image or other part of a page, or as a proxy. Each
+refusal is one line in the log, naming the host.
+
+`ALLOW_IANA_RESTRICTED_ADDRESSES=true` lets them through. To watch a page
+on your own network with changedetection.io through this browser, set it
+on **both** containers: changedetection.io checks the address before it
+asks the browser, and the browser checks it again.
+
+### What the browser sends on its own
+
+Nothing. Chromium's background traffic is turned off: updates of its
+components, field trials, sync, metrics, crash reports, translation,
+safe-browsing downloads and the like. Its first page is `about:blank`.
+Two requests that no switch turns off, the Google sign-in account list
+and the components' update check, are sent to names that never resolve,
+and the image's filter drops them without looking them up or writing a
+log line. An open connection that loads nothing sends nothing.
+
+A page cannot send UDP either. Chromium's only way out is the image's
+filter, which carries TCP alone; QUIC, the UDP form of HTTP, is off; and
+the image's Chromium policy keeps WebRTC, which pages use for calls and
+which would otherwise send UDP straight to any STUN or TURN server a
+page names, to connections through the proxy alone.
+
+So Chromium's lists that its component updates would refresh, such as its
+list of revoked certificates, are as fresh as the Chromium in the image,
+and move only when the image does.
+
+### Chromium's own pages are blocked
+
+Chromium has pages of its own, such as `chrome://inspect` and
+`chrome://version`, and can show the container's files, as
+`file:///proc/1/status`. None of them is a page a website check needs,
+and some show what runs in the container or let a client reach further
+into the browser. So the image ships a Chromium policy,
+`/etc/chromium/policies/managed/divbast.json`, that blocks them:
+`chrome://`, `chrome-untrusted://`, `chrome-search://`,
+`chrome-extension://`, `devtools://`, `file://` and `view-source:`
+addresses. A client that opens one, or a page that sends itself to one,
+gets Chromium's "This page is blocked" page instead, with nothing of
+what was asked for. `about:blank` and pages on the network load as
+before, and so do screenshots and printing to PDF. One `chrome://`
+address is let through, `chrome://headless`, which Chromium starts on
+without a window; it holds no page a client can open.
+
+### Logs
+
+The launcher writes one line for each connection refused or closed, and
+for each request the filter refuses, naming the host and never the path,
+query or token. When a connection's browser stops while the connection
+is still open, as when Chromium crashes, it writes:
+
+    divbast-chromium: the browser for a connection from <address> ended on its own
+
+The client is told too: its connection ends with the reason "the
+browser ended". **Chromium's own messages go to the log as Chromium
+writes them, and some can hold the address of a page it loaded.** Treat
+the log as holding the addresses your clients visit.
 
 ## Health
 
-A server that answers can still be broken, so the image ships its own probe
-and declares a `HEALTHCHECK`. Docker runs it with no configuration.
+`divbast-chromium health`, run inside the container, asks the launcher's
+status endpoint on 127.0.0.1:3001 within 3 seconds, runs
+`chromium --version`, and reads the container's socket tables. It
+prints nothing and exits 0 when all of these hold:
 
-Podman does not. Podman's `libimage` reads a healthcheck only out of a
-Docker-media-type manifest, and divbast images are published as an OCI
-index, so Podman's inspection path never looks at the config's healthcheck
-field — [podman/podman#25454](https://github.com/containers/podman/issues/25454)
-and [#18904](https://github.com/containers/podman/issues/18904) track it. A
-Podman user passes it explicitly:
+- the launcher answers;
+- fewer than 3 Chromium starts in a row have failed. One or two failed
+  starts, as for a client that asked for something Chromium could not
+  do, leave the launcher healthy; the third in a row makes it unhealthy,
+  and the next start that works makes it healthy again;
+- the Chromium on disk is the one the launcher started with;
+- port 3000 is listened on, on every address.
 
-```bash
-podman run -d --health-cmd '["/usr/local/bin/template","health"]' localhost/oci-image-template:dev
-```
+Otherwise it exits 1 with one line, such as:
 
-Under a Quadlet, the equivalent is:
+    divbast-chromium: unhealthy: the last 3 Chromium starts failed: the container's log says why
 
-```
-HealthCmd=["/usr/local/bin/template","health"]
-```
+Starts that keep failing are often a full `/tmp`, or a seccomp profile
+that is missing or out of date. When the launcher's own check at start
+finds no sandbox, it stops at once, with its one line in the log, and
+nothing answers the health check.
 
-The array above has no leading `"CMD"` on purpose: Podman before 5.8.0
-re-splits an array that starts with `"CMD"` into one useless token, so
-omitting it is what makes the check work across versions.
+The image's `HEALTHCHECK` runs it every 30 seconds, with a timeout of 10
+seconds, a start period of 60 seconds and 3 retries; Docker reads it.
+Podman needs it as `--health-cmd`, as above, and Kubernetes as a probe.
 
-| | |
-|---|---|
-| `/usr/local/bin/template health` | The in-container probe `HEALTHCHECK` runs. Asserts `/healthz` is 200 **and** `GET /` on 8080 answers exactly the page. Prints nothing when healthy; otherwise one line, `<check>: <reason>`, for each half that failed, and exits 1 |
-| `http://127.0.0.1:8081/healthz` | 200 `ok` while the server runs |
+## Stopping
 
-`/healthz` never goes through 8080's routes, so only the page's exact
-answer shows the app port serves the app. The probe asks both. Port 8081
-serves nothing else and is meant to stay unpublished.
+On SIGTERM or SIGINT, the launcher stops taking connections, closes the
+ones it has, and stops every Chromium and Xvfb: each gets SIGTERM, and is
+killed if it has not ended 3 seconds later. It then exits 0. All of this
+takes at most 8 seconds; with ten connections open it took under one
+second. Docker and Podman wait 10 seconds before they kill a container,
+so their defaults are enough.
 
-There is no shell in this image, so a health command given as a plain
-string, which Docker and Podman both run through `/bin/sh -c`, can never
-pass.
+## Differences from sockpuppetbrowser
+
+changedetection.io's own browser image is sockpuppetbrowser. This image
+takes the same connections and the same settings, and differs in these
+ways:
+
+- Chromium runs with both of its sandbox layers, under the image's
+  seccomp profile, with no capabilities, as a non-root user, on a
+  read-only root. sockpuppetbrowser runs Chrome with its sandbox turned
+  off.
+- A connection needs a token.
+- A connection may set only the options in [Connections](#connections).
+  sockpuppetbrowser passes any `--` option in the URL to Chrome as a
+  command-line switch.
+- Pages cannot reach addresses off the public internet unless you allow
+  them, as changedetection.io's own check works.
+- There is no statistics page; the status endpoint is for the health
+  check alone, on loopback.
+- There is no setting to write the DevTools traffic to a file.
+
+## Base
+
+The image is Docker Hardened Images' `static` image with glibc, on Debian
+13, which holds nothing but glibc, libgcc, CA certificates, time zones and
+the `nonroot` user, with no shell and no package manager. Chromium comes
+from DHI's Playwright image, which installs Debian's `chromium` package:
+the build copies `chromium`, `chromium-common` and every package they
+depend on out of it, file by file as the package lists name them, with
+each package's record, so scanners see every package. Xvfb, for Chromium
+with a window, and the Noto core, CJK and colour emoji fonts come from
+DHI's package repository, each pinned to an exact version. Every image the
+build uses is pinned by tag and digest, and CI checks Docker's signature
+on each before it builds.
+
+Xvfb compiles its keyboard map by running `xkbcomp` through `/bin/sh`,
+and the image has no shell. So the image adds one small library of its
+own, `xkbcomp-exec.so`, built from this repository's C source, and the
+launcher loads it into Xvfb alone. When Xvfb asks the shell to run its
+one `xkbcomp` command, the library checks the command has exactly that
+shape and runs `xkbcomp` itself, with the same arguments the shell would
+have given it. It refuses every other command, and no shell ever runs.
+It is built with the usual hardening, which the build checks.
+
+Only what the image uses ships. The build keeps Chromium, Xvfb, the fonts
+and the libraries those programs load, which it finds by running the
+system's own loader over every program and library it keeps, and the
+data files those libraries read. The loader only shows the libraries a
+program is linked against. A library a program opens only while it
+runs is not found this way, so its package is named by hand in the
+Containerfile's list. No file or directory in the image is setuid or
+setgid, and the build fails if one is.
+
+### What the image leaves out
+
+Debian's Chromium packages ask for more than Chromium needs in a
+container. The image leaves these out:
+
+- systemd, its init and service tools, and the older init scripts
+- `mount`, `ps`, `top` and the other disk and process tools
+- the D-Bus message bus servers; Chromium keeps the D-Bus library it
+  talks with
+- debconf, the Debian package configuration tool, and PAM, the login
+  library, with its modules and its setgid password helper
+- the desktop helpers: `xdg-open` and its tools, the small X programs
+  such as `xprop`, the settings store, the image loaders, the colour
+  service and the file type database
+- GTK 3 and its icon themes. Chromium does not need GTK, with or
+  without a window: under Xvfb it draws its window and toolbar itself
+- Mesa's OpenGL drivers and LLVM, which they need: Chromium draws pages
+  with its own software renderer, SwiftShader, which it ships, and its
+  screenshots and WebGL are the same with or without Mesa. GBM's GPU
+  driver file goes with them
+- Kerberos's SPAKE login plugin, and the OpenSSL library only it loads
+- the two keyboard viewers in Xvfb's keyboard tools, and the old X
+  toolkit libraries only they load
+- fontconfig's command-line tools: the font cache is built when the image
+  is built
+- the Wayland client libraries, the Vulkan loader (Chromium ships its
+  own) and the other libraries nothing in the image loads
+
+## How the profile is made
+
+`chromium-seccomp.json` is generated, never edited by hand:
+`go -C test run ./cmd/divbast-seccomp-profile` writes it from the copy of
+Docker's default profile that divbast/ci pins, and adds the one rule.
+divbast's shared checks would allow two more calls, `clone3` and
+`setns`, but Chromium was tested without each of the five in turn, under
+Docker and rootless Podman on both amd64 and arm64, and only `clone`,
+`unshare` and `chroot` are needed. When the pin of divbast/ci moves, the
+same Renovate pull request writes the profile again, and `just lint`
+fails when it is out of date. The image's
+`divbast-chromium seccomp-profile` prints the same file, which a test
+checks byte for byte.
+
+## Tests
+
+The acceptance suite runs the image under Docker and rootless Podman,
+with no capabilities, no new privileges, a read-only root and uid 65532:
+
+- `TestSandboxUnderProfile`: with the profile, Chromium loads a page,
+  prints its DOM and exits 0, and its renderers log
+  `Activated seccomp-bpf sandbox for process type: renderer`
+- `TestNoSandboxWithoutProfile`: without it, Chromium exits with an
+  error, prints no page, and starts no renderer. Each engine's filter
+  stops it at a different point, so the test checks only what both
+  have in common
+- `TestBootFailsWithoutProfile`: without it, the launcher exits 1 with
+  the one line that names the profile
+- `TestSeccompProfileInImage`: `divbast-chromium seccomp-profile` prints
+  the repository's profile, byte for byte
+- `TestContract`: divbast's shared checks of the confinement: no
+  capability, no new privileges, the profile, a read-only root, uid
+  65532, the launcher as PID 1, no shell, no package manager, no traffic
+  out, and the health check
+- `TestVersionAsPublishRunsIt`: `divbast-chromium version` prints
+  Chromium's version, which tags the image, run as the publish job runs
+  it
+
+The other tests run the launcher, `divbast-chromium serve`, with the
+profile, and connect to it the way changedetection.io's two clients do.
+A second container serves the test pages, and acts as an HTTP proxy and
+a SOCKS5 proxy, and as one of each that wants a login. The two
+containers share a network with no route out. A small test program, run
+inside the launcher's container, speaks the Chrome DevTools Protocol and
+reads `/proc` for what only the inside can see.
+
+- Connections:
+  - `TestPlaywrightStyleSession` and `TestPyppeteerStyleSession`: a
+    client connects as Playwright does, with compression, attaching to
+    each page as Playwright's connect_over_cdp does, or as pyppeteer
+    does, without compression. It opens a page, loads a test page,
+    takes a screenshot of the whole page and runs JavaScript in it
+  - `TestOptionRefused` and `TestBadValueRefused`: an option the
+    launcher does not take, or a value out of range, is refused with
+    400. The answer and the one log line name the option, never its
+    value, and no browser starts
+  - `TestTokenMissing`, `TestTokenWrong` and `TestTokenFileCR`: a
+    missing or wrong token is refused with 401, and no log line holds a
+    token. A token file that ends in one `\r\n` works; a token with a
+    stray `\r` stops the launcher at start, in one line
+  - `TestTimeoutEndsSession`: with `timeout=10000`, the launcher closes
+    the connection after 10 s with a normal close that names the
+    timeout, stops its browser and logs one line
+- The sandbox and the display:
+  - `TestEveryRendererSandboxed`: every renderer is in a process and a
+    user namespace of its own, with its own seccomp-bpf filters on top
+    of the container's, as `/proc` shows
+  - `TestHeadfulByEnv` and `TestHeadfulByOption`: with
+    `CHROME_HEADFUL=true`, or `headful=true` in the URL, Chromium draws
+    on an Xvfb of its own. The Xvfb listens on no TCP port, and it lets
+    in only a client that has the connection's cookie
+- The egress filter:
+  - `TestIdleSessionStaysQuiet` and `TestIdleSessionStaysQuietThroughProxy`:
+    an open connection that loads nothing sends nothing, with or without
+    a proxy in its URL
+  - `TestPrivateAddressRefused`: a page cannot reach an address off the
+    public internet: not directly, by a name, by a redirect, as an image
+    or through a browser context's proxy. A proxy in the URL at such an
+    address is refused with 400
+  - `TestAllowRestrictedLetsThrough`: with
+    `ALLOW_IANA_RESTRICTED_ADDRESSES=true`, each of those gets through
+  - `TestChainedProxyByURL` and `TestChainedProxyByCDP`: an HTTP or
+    SOCKS5 proxy named in the URL, or by a browser context, gets every
+    request. A context's bypass list sends the hosts it names direct,
+    and the filter still checks them
+  - `TestProxyLogin`: through an HTTP and a SOCKS5 proxy that want a
+    login, named in the URL or by a browser context, a client of each
+    style is asked for the login, gives it, and the page loads. A page
+    the bypass list sends direct reaches the site with no `Proxy-`
+    header, and no log line holds the password
+- Limits, crashes and stopping:
+  - `TestQueue`, `TestQueueTimeout` and `TestDropExcess`: past
+    `MAX_CONCURRENT_CHROME_PROCESSES`, a connection waits for a free
+    slot, or is refused with 503 and `Retry-After` once
+    `CONNECTION_QUEUE_TIMEOUT` passes, or at once with
+    `DROP_EXCESS_CONNECTIONS=true`
+  - `TestCrashedBrowserLeavesNothing`: when one connection's renderers
+    and browser are killed, its client is told, its slot is freed and
+    another connection carries on. Once all are closed, no process,
+    zombie or profile is left
+  - `TestFiftyConnectionsLeaveNothing`: after 50 connections, some with
+    a window, nothing is left: no Chromium, Xvfb, zombie, profile or X
+    lock file
+  - `TestSIGTERMWithOpenSessions`: on SIGTERM with connections open, the
+    launcher closes them, stops every browser, and exits 0
+  - `TestHealthFailureLines`: `divbast-chromium health` prints nothing
+    when healthy. When the launcher is not running, or its last browser
+    could not start, it prints one line and exits 1
 
 ## The pipeline
 
@@ -173,501 +831,31 @@ the same purpose, at one pinned release of it:
 
 - `build.yml` calls `app-check.yml` on every push, pull request, daily slot
   and button run: lint, the image built for amd64 and arm64 once every
-  image the Containerfile builds from is verified, the acceptance suite against each under
-  Docker and rootless Podman, and the scan. Its `required` job is the one
-  check `main`'s ruleset requires. From the daily slot and the button, on
-  `main`, it then calls `app-publish.yml`.
-- `renovate.yml` runs Renovate, as below.
+  image it builds from is verified, the acceptance suite against each
+  under Docker and rootless Podman, and the scan. Its `required` job is
+  the one check `main`'s ruleset requires. From the daily slot and the
+  button, on `main`, it then calls `app-publish.yml`, which rehearses
+  until the image is ready to publish.
+- `renovate.yml` runs Renovate.
 - `stall.yml` fails, and GitHub emails you, when a Renovate pull request
   has been open more than 14 days or red or pending for more than a day, or
   when Renovate has not succeeded in a day.
 
-### Publishing
+### Dependency updates
 
-A merge never publishes. The daily slot publishes `main` when `main` moved
-since the commit the published `:latest` was built from, and the button, a
-manual run of `build` from `main`, publishes at once.
+Renovate opens a pull request for each pin that moves: DHI's Playwright
+image, which brings each new Chromium, and the other DHI images, by tag
+and digest; the Xvfb and font packages; the Go module the launcher uses;
+divbast/ci, with the seccomp profile written again from its new copy of
+Docker's default profile; and the tools in `mise.toml`. It merges its
+own pull requests once every check passes, while the repository
+variable `CHROMIUM_AUTOMERGE` is `enabled`; any other value stops
+merging from the next run:
 
-Here, the publish job calls `app-publish.yml` with `rehearse: true`. It
-decides against `ghcr.io/divbast/oci-image-template`, which has never been
-published, so every slot and button run publishes. It then starts a
-registry inside the job and publishes there instead: it pushes each
-architecture, merges them into one index under a staging tag, attests the
-index and verifies that attestation, then tags it with the version and
-`latest`, and checks both tags as an anonymous client. The attestation is
-real, signed for this repository with Sigstore. The run says
-`rehearsal: nothing was published to ghcr.io` in a warning and on its
-summary.
+    gh variable set CHROMIUM_AUTOMERGE --body disabled
 
-Only this repository may rehearse: since divbast/ci v2, `rehearse: true`
-fails the publish job anywhere else.
-
-## Dependency updates
-
-Every input the Containerfile names is pinned by digest: the `golang`
-builder and the distroless runtime. The app is the standard library alone,
-so `go.mod` requires nothing but divbast/ci's harness for its tests. The
-PHP layer's fragment pins the FrankenPHP binary by the digest of
-`ghcr.io/divbast/frankenphp:baikal`, and the .NET, Python and Node
-layers' Containerfiles their Docker Hardened Images by tag and digest;
-the Node layer's pnpm is pinned by version and sha512, which
-`divbast-pins` writes from the demo's `package.json`.
-
-A pin only moves through a pull request, and
-[Renovate](https://docs.renovatebot.com/) opens those. It runs every
-morning, after every merge to `main`, whenever CI finishes on one of its
-branches and when the Dependency Dashboard issue is edited, from
-`.github/workflows/renovate.yml`, as the divbast org's `divbast-renovate`
-GitHub App. Its settings are divbast/renovate-config's shared presets, and
-`renovate.json` adds nothing to them. The pull requests Renovate opens here
-are:
-
-- A new Go release, as a `golang` image, arrives as a pull request that
-  moves the builder's tag and digest. A new distroless image arrives as one
-  that moves its digest, and CI verifies its signature before it builds.
-- A new `:baikal` binary arrives as a pull request that moves the PHP
-  layer's digest, and a new `cc-debian13` image as one that moves the PHP
-  layer's runtime digest.
-- A new .NET SDK or ASP.NET Core image arrives as one pull request that
-  moves both of the .NET layer's pins, since an app needs the runtime
-  patch its SDK knows, and a new Go image for its probe as one of its own.
-  dhi.io answers nothing without a login, so `renovate.yml` passes Renovate
-  the DHI login divbast/infra keeps here. The demo has no `global.json`,
-  and its target framework follows its SDK, so a .NET major moves nothing
-  else in the template.
-- A release of divbast/ci arrives as one pull request that moves every
-  workflow's pin of it together.
-- The toolchain in `mise.toml` and PHPStan in `layers/php/composer.lock`
-  move by pull requests of their own.
-- The Python and Node layers' pins move by the app preset's rules for
-  their paths, `renovate.json` adding nothing. A new DHI Python arrives as
-  one pull request for both of the Python layer's images, a pin of its
-  `pins.txt` or `requirements.in` as one of its own, and each runs the
-  layer's `go run ./layers/python/cmd/divbast-pins -C layers/python`, so
-  the locks and `ty.toml`'s `python-version` are regenerated for that
-  Python and those pins in the same pull request. Each layer's toolchain packages move together, as "DHI
-  build packages". A new DHI Node arrives as one pull request for both of
-  the Node layer's images and the demo's `engines.node`, a new pnpm in
-  its `packageManager` as one that runs the layer's
-  `go run ./layers/node/cmd/divbast-pins -C layers/node`, so the
-  Containerfile's pnpm pin moves with it. divbast/ci's Renovate allows
-  both commands.
-
-Renovate merges its own pull requests once every check on one has passed,
-while the repository variable `OCI_IMAGE_TEMPLATE_AUTOMERGE` is `enabled`.
-Five kinds first wait for someone to approve them on the Dependency
-Dashboard: a new major version of divbast/ci, a raise of `go.mod`'s `go`
-line, a .NET major, a Node major and a pnpm major. A Node major waits
-for the demo's `engines.node`; a pnpm major waits for someone to read
-its settings that refuse another pnpm, which
-`build/containerfile_test.go` fails until they are added. Any other
-value of the variable, or none, stops merging from the next run, and
-Renovate goes on opening and rebasing pull requests for a person to
-merge:
-
-    gh variable set OCI_IMAGE_TEMPLATE_AUTOMERGE --body disabled
-
-After a merge it rebases every open update the merge left behind, so each
-is tested again against the new `main` before it merges. It merges with a
-squash, which GitHub signs, because `main` accepts only signed commits.
-
-The App, the `renovate` environment holding its key,
-`OCI_IMAGE_TEMPLATE_AUTOMERGE` and this repository's rulesets are all
-managed from [divbast/infra](https://github.com/divbast/infra).
-
-## Making a new app
-
-The repository is made from this template by its entry in divbast/infra,
-which names this repository as its `template` and also gives it its
-rulesets, its `renovate` environment and its kill switch. divbast/infra's
-README says how. The copy arrives as one commit, and nothing in it is
-renamed for you. Then, in this order:
-
-0. **Go, PHP, .NET, Python or Node.** Choose once, first, since every
-   step after names the files of one of them. Each of the five deletes
-   `layers/`, so
-   `.dockerignore`'s `layers/` line goes too, with its comment, and with
-   it the lint and verification of each layer the app does not move. The
-   .NET layer's are the justfile's `dotnet-lint` recipe and the three
-   `lint` lines after PHPStan's, which run it, hadolint and
-   `docker build --check` on the layer. The Python layer's are the
-   justfile's `python-lint` recipe and the three `lint` lines after those,
-   which run it, hadolint and `docker build --check` on that layer, and
-   `mise.toml`'s ruff and ty, with their comment. The Node layer's are
-   the justfile's `node-lint` recipe and the `lint` line after those,
-   which runs it. What `lint`'s comment
-   says of the layers, dhi.io and the network goes with them, and so does
-   `verify-containerfiles` on `build.yml`'s `check` job, with its comment.
-   An app other than a .NET one drops the lines for a local dotnet build's
-   output as well,
-   `src/**/bin` and `src/**/obj` in `.dockerignore` and `**/src/**/bin/`
-   and `**/src/**/obj/` in `.gitignore`, each pair with its comment: kept,
-   they would hide any `bin/` or `obj/` under a `src/` of the app's own
-   from git and the build.
-   - **A Go app** keeps the Go core: `cmd/template`, `internal/server` and
-     the Containerfile as they are. Delete `layers/`, the justfile's
-     `composer install` and PHPStan lines, and `php: true` on `build.yml`'s
-     `check` job.
-   - **A PHP app** served by FrankenPHP moves `layers/php` into place:
-     `git mv layers/php/* .` (its `caddy/`, `php/`, `public/`, `rootfs/`,
-     `phpstan.neon` and Composer's files), then deletes `cmd/`,
-     `internal/` and `layers/`. In the Containerfile, the fragment's lines
-     replace the Go app's, each where its comment says: the
-     `RUNTIME_IMAGE` `ARG`, the build stage and the `COPY` from it, the
-     `HEALTHCHECK` and the `ENTRYPOINT`. Its `FROM ${RUNTIME_IMAGE}` is
-     the Containerfile's own, already there, which stands in the fragment
-     for Renovate alone. The justfile's `setup` and
-     `lint` go back to `composer install` and
-     `vendor/bin/phpstan analyse --no-progress` at the root.
-     `test/acceptance/contract_test.go`'s `PID1`, `HealthCmd` and `Exec`
-     become FrankenPHP's, as the fragment's `ENTRYPOINT` and
-     `HEALTHCHECK` give them, with `Exec` its `version`.
-     [Baikal](https://github.com/divbast/baikal-oci-image) and
-     [LibreSpeed](https://github.com/divbast/librespeed-oci-image) are
-     the fully tested PHP apps to follow.
-   - **A .NET app** moves `layers/dotnet` into place, over the Go core;
-     [Prowlarr](https://github.com/divbast/prowlarr-oci-image) is the fully
-     tested .NET app to follow. The layer's `Containerfile` is a whole one,
-     written for the layout this leaves. From the repository's root:
-     1. `git rm -r cmd internal layers/php layers/python layers/node Containerfile`.
-     2. `git mv layers/dotnet/test/* test/`, beside `test/acceptance`.
-     3. `git mv layers/dotnet/Containerfile layers/dotnet/cmd layers/dotnet/internal layers/dotnet/src .`
-        Then delete the Containerfile's opening comment, on the layer and
-        this move, which no longer holds.
-     4. `rm -rf layers`: nothing tracked is left in it, but PHPStan's
-        `vendor/` may be.
-     5. In `cmd/divbast-template/main.go` and
-        `internal/probe/probe_test.go`, drop `/layers/dotnet` from the
-        probe's import path, which leaves
-        `github.com/divbast/oci-image-template/internal/probe` for step 1
-        to rename with the module.
-     6. In the justfile, delete `composer install` from `setup` and
-        PHPStan from its comment, every `lint` line but the first, and
-        the `dotnet-lint`, `python-lint` and `node-lint` recipes. The
-        first line's `app-lint` lints the root Containerfile, now the
-        .NET one, so
-        `lint`'s comment says the Docker daemon must be logged in to
-        dhi.io for its images.
-     7. On `build.yml`'s `check` job, delete `php: true` and
-        `verify-containerfiles`, each with its comment. `dhi-username` and
-        `DHI_TOKEN` stay, since the build reads dhi.io now.
-     8. In `test/acceptance/contract_test.go`, health moves to the app
-        port, beside the page: delete the `healthPort` constant and
-        `HealthOnly404`, and set `HealthPort: 0` and
-        `HealthPath: "/healthz"`. `binary` becomes the probe,
-        `/usr/local/bin/divbast-template`, which `Exec` and `healthCmd`
-        run, and `serverArgv`, PID 1's argv, the apphost alone:
-        `[]string{"/app/bin/Template"}`. Their comments follow.
-     9. In `test/acceptance/serves_test.go`, delete `"/healthz"` from
-        `refused`, and check with `harness.StatusIs` that GET `/healthz`
-        answers 200. The comments follow here too.
-     10. Give the app's entry in divbast/infra `dhi = true`, which writes
-         the DHI login the workflows pass.
-   - **A Python app** moves `layers/python` into place, over the Go core;
-     [SABnzbd](https://github.com/divbast/sabnzbd-oci-image) is the fully
-     tested Python app to follow. The layer's `Containerfile` is a whole
-     one, written for the layout this leaves. From the repository's root:
-     1. `git rm -r cmd internal layers/php layers/dotnet layers/node Containerfile`.
-     2. `git mv layers/python/Containerfile layers/python/cmd layers/python/internal layers/python/app layers/python/python layers/python/ruff.toml layers/python/ty.toml .`
-        Then delete the Containerfile's opening comment, on the layer and
-        this move, which no longer holds.
-     3. `rm -rf layers`: nothing tracked is left in it, but PHPStan's
-        `vendor/` may be.
-     4. In `cmd/divbast-template/main.go`, `internal/probe/probe_test.go`,
-        `cmd/divbast-pins/main.go` and `cmd/divbast-pins/main_test.go`,
-        drop `/layers/python` from the import paths, which leaves
-        `github.com/divbast/oci-image-template/internal/…` for step 1 to
-        rename with the module.
-     5. In the justfile, delete `composer install` from `setup` and
-        PHPStan from its comment, every `lint` line but the first, and the
-        `dotnet-lint` and `node-lint` recipes. In `python-lint`, drop
-        `cd layers/python && ` and `-C layers/python`, so it lints the
-        root, and run it from `lint`, after the first line. The first
-        line's `app-lint` lints the root Containerfile, now the Python
-        one, so `lint`'s comment says
-        the Docker daemon must be logged in to dhi.io for its images, and
-        that the lint needs the network, for the locks.
-     6. On `build.yml`'s `check` job, delete `php: true` and
-        `verify-containerfiles`, each with its comment. `dhi-username` and
-        `DHI_TOKEN` stay, since the build reads dhi.io now.
-     7. In `test/acceptance/contract_test.go`, health moves to the app
-        port, beside the page: delete the `healthPort` constant and
-        `HealthOnly404`, and set `HealthPort: 0` and
-        `HealthPath: "/healthz"`. `binary` becomes the probe,
-        `/usr/local/bin/divbast-template`, which `Exec` and `healthCmd`
-        run, and `serverArgv`, PID 1's argv, the demo on the venv's Python:
-        `[]string{"/app/venv/bin/python", "-OO", "/app/template/server.py"}`.
-        Their comments follow.
-     8. In `test/acceptance/serves_test.go`, delete `"/healthz"` from
-        `refused`, and check with `harness.StatusIs` that GET `/healthz`
-        answers 200. The comments follow here too.
-     9. In `renovate.json`, add SABnzbd's managers for `python/pins.txt`
-        and for the toolchain stage's DHI packages, with their
-        `packageRules`, and add
-        `github>divbast/<repository>//python/renovate-bounds` to its
-        `extends`, naming this repository: the bounds divbast-pins writes,
-        so Renovate proposes no pin the build would refuse. A pull request
-        that moves a pin runs `go run ./cmd/divbast-pins`, so the locks
-        and the bounds move with it, which divbast/ci's Renovate allows,
-        and so does one that moves `dhi.io/python`: the locks are
-        generated for the image's Python, and name it, and `ty.toml`'s
-        `python-version` is set to it, so a new Python minor leaves them
-        stale until it runs. Its `fileFilters` take `python/**` and
-        `ty.toml`. The app preset's rules for
-        `layers/python` show both. A toolchain pin DHI has since deleted
-        fails the build until Renovate's first run moves it.
-     10. Give the app's entry in divbast/infra `dhi = true`, which writes
-         the DHI login the workflows pass.
-   - **A Node app** moves `layers/node` into place, over the Go core;
-     [Seerr](https://github.com/divbast/seerr-oci-image) is the fully
-     tested Node app to follow. The layer's `Containerfile` is a whole
-     one, written for the layout this leaves. From the repository's root:
-     1. `git rm -r cmd internal layers/php layers/dotnet layers/python Containerfile`.
-     2. `git mv layers/node/test/* test/`, beside `test/acceptance`.
-     3. `git mv layers/node/Containerfile layers/node/cmd layers/node/internal layers/node/app layers/node/build layers/node/renovate-bounds.json layers/node/renovate-bounds.json.license .`
-        Then delete the Containerfile's opening comment, on the layer and
-        this move, which no longer holds.
-     4. `rm -rf layers`: nothing tracked is left in it, but PHPStan's
-        `vendor/` may be.
-     5. In `cmd/divbast-template/main.go`, drop `/layers/node` from the
-        import paths, which leaves
-        `github.com/divbast/oci-image-template/internal/…` for step 1 to
-        rename with the module.
-     6. In the justfile, delete `composer install` from `setup` and
-        PHPStan from its comment, every `lint` line but the first, and the
-        `dotnet-lint` and `python-lint` recipes. Of `node-lint`, keep only
-        its last line, with `./layers/node` as `.` and no
-        `-C layers/node`, and run it from `lint`, after the first line:
-        the first line's own gates now reach the rest, and its
-        `app-lint` lints the root Containerfile, now the Node one. So
-        `lint`'s comment says the Docker daemon must be logged in to
-        dhi.io for its images, and that the lint needs the network, for
-        the npm registry.
-     7. On `build.yml`'s `check` job, delete `php: true` and
-        `verify-containerfiles`, each with its comment. `dhi-username` and
-        `DHI_TOKEN` stay, since the build reads dhi.io now.
-     8. In `test/acceptance/contract_test.go`, health moves to the app
-        port, beside the page, and the app keeps its state on a volume at
-        `/config`, which PID 1 refuses to start without: delete the
-        `healthPort` constant and `HealthOnly404`, set `HealthPort: 0`
-        and `HealthPath: "/healthz"`, and add a `configDir = "/config"`
-        constant and `Mounts`, a new volume from the engine at
-        `configDir` (`e.Volume`, then `harness.Mount{Source: name,
-        Target: configDir, Volume: true}`), in a `configVolume` helper
-        the other tests share. `binary` becomes PID 1 and the probe,
-        `/usr/local/bin/divbast-template`, which `serverArgv`
-        (`[]string{binary, "serve"}`), `Exec` and `healthCmd` run. Their
-        comments follow.
-     9. In `test/acceptance/serves_test.go`, delete `"/healthz"` from
-        `refused`, and check with `harness.StatusIs` that GET `/healthz`
-        answers 200. There and in `stop_test.go`, give the `RunSpec`
-        `Mounts: []harness.Mount{configVolume(t, e)}`. The comments
-        follow here too.
-     10. The app preset already puts `app/package.json`'s `engines.node`
-         in the "DHI Node" group, holds its major and a pnpm major for
-         Dashboard approval, and runs `go run ./cmd/divbast-pins` when
-         `app/package.json`'s pnpm moves. Its rules for the images name
-         the template's layer alone, so in `renovate.json`, add the rule
-         that moves DHI's Node runtime and its `-dev` image in that group,
-         in one pull request with `engines.node`, with no
-         `allowedVersions`:
-
-         ```json
-         {
-           "description": "DHI's Node runtime and -dev images move together, in one pull request, with engines.node. renovate-bounds.json, which this file extends, holds them to the even Node majors engines.node admits; no rule here may set their allowedVersions, as a later rule would replace that one.",
-           "matchDatasources": ["docker"],
-           "matchPackageNames": ["dhi.io/node"],
-           "groupName": "DHI Node",
-           "commitMessagePrefix": "build:"
-         }
-         ```
-
-         The images are held to the Node majors `engines.node` admits,
-         never by a fixed regex: `go run ./cmd/divbast-pins` also writes
-         `renovate-bounds.json`, which step 3 moved to the root, from
-         `engines.node`, the even (LTS) majors the range admits, and
-         `-check` holds it there. Add
-         `github>divbast/<repository>//renovate-bounds` to
-         `renovate.json`'s `extends`, naming this repository, as Seerr's
-         does, so a new Node major is proposed once the app admits it,
-         and never before. The template's own `renovate.json` extends
-         none: the file is for the app. The app preset's post-upgrade
-         `divbast-pins` runs when `app/package.json`'s pnpm or
-         `engines.node` moves, so the bound moves with them. An app
-         built from an upstream has no `package.json` of its own, so its
-         upstream's manager runs `go run ./cmd/divbast-pins` as a
-         post-upgrade task, as Seerr's does (step 4), and the bound
-         moves with each release. An app that enables the native blocks also
-         adds Seerr's manager for the toolchain's DHI packages: the
-         headers package is not one of them, since the toolchain reads
-         its name and version from the `-dev` image's own Node.
-     11. Give the app's entry in divbast/infra `dhi = true`, which writes
-         the DHI login the workflows pass.
-1. **Names.** Pick the app's name, `<app>`: the image will be
-   `ghcr.io/divbast/<app>`. Set it in:
-   - `go.mod`'s module path, `github.com/divbast/<repository>`, and every
-     import of it, in `cmd/` and `internal/` and their tests, which a PHP
-     app no longer has;
-   - the justfile's `APP`, from which `IMAGE`, `ARCHIVE` and `PUBLISHED`
-     follow;
-   - the Containerfile: `TEMPLATE_VERSION`, renamed `<APP>_VERSION` and set
-     to the app's version, the `LABEL`s, and the paths below;
-   - a Go app's binary, `cmd/<app>`, and `/usr/local/bin/<app>` wherever
-     the Containerfile and `test/acceptance/contract_test.go` name it;
-   - a PHP app's health probe and its endpoint,
-     `rootfs/usr/local/bin/<app>-health` and
-     `rootfs/usr/local/share/<app>-health/`, `php/<app>.ini` and the
-     served tree, `/var/www/<app>`, everywhere each is named: the
-     Containerfile, the Caddyfile, `phpstan.neon`, the probe's messages
-     and `test/acceptance/contract_test.go`;
-   - a .NET app's probe, `cmd/divbast-template` and
-     `/usr/local/bin/divbast-template`, as `divbast-<app>`, everywhere it
-     is named: the Containerfile, the probe's messages and
-     `test/acceptance/contract_test.go`. The demo keeps its names,
-     `src/Template`, `Template.csproj` and `/app/bin/Template`, until step
-     6 replaces it with the app, whose project file's name is its
-     apphost's, and so PID 1's path;
-   - a Python app's probe, `cmd/divbast-template` and
-     `/usr/local/bin/divbast-template`, as `divbast-<app>`, everywhere it
-     is named: the Containerfile, the probe's messages and
-     `test/acceptance/contract_test.go`; and the app's tree,
-     `/app/template`, as `/app/<app>`, in the Containerfile and
-     `serverArgv`;
-   - a Node app's PID 1 and probe, `cmd/divbast-template` and
-     `/usr/local/bin/divbast-template`, as `divbast-<app>`, everywhere
-     it is named: the Containerfile, its messages and
-     `test/acceptance/contract_test.go`;
-   - `build.yml`'s `version-arg` and `description`;
-   - this README and `CLAUDE.md`.
-2. **The crons.** Give `renovate.yml`, `build.yml`'s daily slot and
-   `stall.yml`'s check times of their own, so that none starts with another
-   repository's: GitHub starts scheduled runs late and in batches, and runs
-   that share a minute start together. Pick `renovate.yml`'s minute from
-   the free ones in [Renovate times](#renovate-times) below, then add the
-   new repository's row to that table. Keep the order: Renovate, then the
-   daily slot, then the stall check. Update the comments that give the
-   times in Melbourne, and the neighbours' times.
-3. **The kill switch.** In `renovate.yml`, replace
-   `OCI_IMAGE_TEMPLATE_AUTOMERGE`, in the job and in the comment above it,
-   with the variable the app's entry in divbast/infra names, such as
-   `LIBRESPEED_AUTOMERGE`. Do the same in this README and `CLAUDE.md`.
-4. **The upstream pin.** Pin what the app is built from in the
-   Containerfile, by version and by digest or commit, and give it a
-   Renovate manager in `renovate.json` in the same change: a `customManagers`
-   entry for an `ARG` no `FROM` reads, and a `packageRules` entry naming its
-   labels and commit prefix. LibreSpeed's `renovate.json` and its fetch
-   stage are a worked example. A .NET app's fetch stage replaces the
-   backend stage's `COPY src/ ./`, as Prowlarr's does. A Python app's
-   replaces the fetch stage's `COPY app/ /app/template/`, as SABnzbd's
-   does. One built from an upstream that ships a `requirements.txt` names
-   it in `python/requirements.in`, by its one `-r` line at the commit
-   `ARG`, and Renovate's post-upgrade task for the upstream runs
-   `go run ./cmd/divbast-pins`, so the locks move with each release. A
-   Node app's replaces the fetch stage's `COPY app/…`, as Seerr's does.
-   In `cmd/divbast-pins/main.go`, its `-package` flag's default becomes
-   the upstream's `package.json` URL, its commit written as the ARG's
-   `${NAME}`, so the command stays `go run ./cmd/divbast-pins`, the one
-   divbast/ci's Renovate allows, and the upstream's post-upgrade task
-   runs it, so pnpm moves with each release; `test/packagejson` then
-   reads the upstream's files at that commit, as Seerr's `test/upstream`
-   does. An app that ships the upstream's files adds the upstream's
-   licence to the Containerfile's
-   `org.opencontainers.image.licenses` `LABEL`, as `CLAUDE.md` requires.
-   Which licence each file in the repository carries is REUSE's to say, by
-   its SPDX header, not this README's.
-5. **The contract.** Set what the app's confinement contract says, in
-   `test/acceptance/contract_test.go` and in the Containerfile alike, then
-   in the tables here and in `CLAUDE.md`, the Volume row among them: the
-   `/tmp` size, the paths `HealthOnly404` asks the health port to refuse,
-   PID 1's argv, the health command, `Exec`, a binary of the app's own
-   that runs to exit 0, and the `HEALTHCHECK` timings. An app
-   with a bootstrap keeps `PID1` as the server's argv, which the bootstrap
-   execs. The template leaves the contract's optional fields unset, and an
-   app may need them: `Mounts` for a volume, so an app with `/data` mounts
-   one there; `Env` for the environment the app reads; `ExtraTCPPorts` for
-   a listener past the two ports; `Ready` for what must be true before the
-   checks run, past both ports answering; `AppProbe`, a Go main package,
-   or `PHP`, an `app.php` run under the app's PHP, for probe subcommands
-   of the app's own; and `Scenario` to run the contract once for each
-   configuration it supports. Each is
-   documented on `contract.Config`, `go -C .ci doc ./contract Config`, and
-   divbast/ci's README, under "Go", says how the package reaches the suite.
-6. **The app.** Replace the page with the app, keeping `:8080` an
-   allowlist, and give the acceptance suite a test for each thing it
-   serves. Replace the page half of the probe, and add the app's own checks
-   to `/healthz`. A Go app replaces `internal/server`; a PHP app replaces
-   `public/index.php` and the Caddyfile's `:8080` routes, and lists every
-   PHP file the image ships in `phpstan.neon`'s `paths`; a .NET app
-   deletes the demo, `src/`, which its fetch stage replaced at step 4, and
-   names the app's project where the Containerfile names
-   `Template/Template.csproj`, and its apphost wherever `/app/bin/Template`
-   is named. A Python app deletes the demo, `app/`, which its fetch stage
-   replaced at step 4, names its entry point in the `ENTRYPOINT` and
-   `serverArgv`, lists what it installs in `python/requirements.in` and
-   what that leaves out in `python/pins.txt`, and runs
-   `go run ./cmd/divbast-pins`. With no Python of its own left, it also
-   drops ruff and ty, `python-lint`'s first line, `ruff.toml` and
-   `ty.toml`. A Node app deletes the demo, `app/`, which its fetch stage
-   replaced at step 4; names its entry point in
-   `cmd/divbast-template/main.go`'s `node` and in `serverArgv`'s
-   comment, the files and folders it writes in `/config` in `written`,
-   and what else it reads in the fixed environment and the
-   Containerfile's `ENV`; replaces the probe's two halves with its own;
-   lists in `test/packagejson`'s `builtByApp` the packages its
-   `package.json` lets build; and, for native modules, enables the
-   Containerfile's three native blocks, as their comments say, naming
-   the packages in `NAMES`. Its build, if it has one, goes in a stage of
-   its own where the Containerfile's comment says.
-7. **A PHP app's own binary.** A Go or .NET app skips this. Add the app to
-   divbast/frankenphp in one pull request there:
-   - `apps/<app>.env`, holding each of `PHP_EXTENSIONS`,
-     `PHP_EXTENSION_LIBS`, `EXPECTED_EXTENSIONS` and
-     `REQUIRED_GD_FEATURES` exactly once. The first three must not be
-     empty; `REQUIRED_GD_FEATURES` is empty for an app without gd.
-     `EXPECTED_EXTENSIONS` is every module the binary loads, in lower case;
-   - `<app>` in both `app:` lists in `.github/workflows/build.yml`, the
-     `build` job's matrix (`app: [baikal, librespeed]`) and the `publish`
-     job's;
-   - a `slots-<app>` job, named `slots (<app>)`, in
-     `.github/workflows/stall.yml`, as `slots-baikal` is, with
-     `published: ghcr.io/divbast/frankenphp:<app>`;
-   - `<app>` in the list that `TestRepositoryApps`, in
-     `internal/appenv/appenv_test.go`, expects:
-     `[]string{"baikal", "librespeed"}`;
-   - frankenphp's README: a row for `:<app>` in its table of tags, and the
-     app's entry in its list of the C libraries each app builds that spc
-     takes from their newest release.
-
-   Once that merges and `ghcr.io/divbast/frankenphp:<app>` is published,
-   point the Containerfile's one `COPY --from=` at it by that digest. Until
-   then the app can keep building on `:baikal`: CI verifies the
-   attestation of any divbast/frankenphp binary.
-8. **The publish switch.** In `build.yml`'s `publish` job, set `image` to
-   `ghcr.io/divbast/<app>` and remove `rehearse: true`. Do this once the app
-   is ready to publish, not before: it is what lets the first image reach
-   `ghcr.io/divbast/<app>` and creates the package. Until then each daily
-   slot's publish job fails by design, because divbast/ci rehearses only
-   in `divbast/oci-image-template`, so a repository made from the template
-   that keeps `rehearse: true` goes red at its publish job. Once that is on
-   `main`, publish once by the button: run `build` from `main` by hand.
-   Confirm that the package is public. The run's last step pulls both tags
-   as an anonymous client, and fails while the package is private; a
-   package that starts private is made public in its settings, and the
-   button run again. **Then** turn slots on in `stall.yml`: remove its
-   `checks` line, whose default runs every check ci's `stall.yml` has
-   (open, stuck, renovate, slots, lookups, starved and flaky), and add
-   `published: ghcr.io/divbast/<app>:latest` under its `with`. A
-   repository that sets its own list adds `starved` and `flaky` to it.
-   LibreSpeed's `stall.yml` is that shape: `published` alone. In that
-   order: until the image is public, slots count every slot run since the
-   repository was made as a lost slot. Then rewrite what says the app
-   rehearses: this README's opening, "Running", where it says there is no
-   published image, and "Publishing"; `CLAUDE.md`'s opening, where it says
-   the app publishes nothing to ghcr.io, and its bullet on the rehearsal;
-   and the comment above `rehearse` in `build.yml`. The one above `checks`
-   in `stall.yml` goes with that line.
-9. **The organisation's profile.** Add the image's row to the table in
-   divbast/.github's profile README.
+A new major of divbast/ci and a raise of `go.mod`'s `go` line wait for
+approval on the Dependency Dashboard first.
 
 ### Renovate times
 
@@ -688,34 +876,23 @@ the last one and before its own daily slot.
 | prowlarr | 17:29 | sabnzbd | 17:36 |
 | calibre | 17:43 | pisati | 17:50 |
 | bazarr | 17:57 | native-tools | 18:04 |
-| seerr | 18:11 | | |
+| seerr | 18:11 | chromium | 18:18 |
 
 ## Development
 
 - `just setup` fetches divbast/ci into `.ci/` at the commit the workflows
-  pin, then installs the pinned toolchain from `mise.toml` and PHPStan,
-  for the PHP layer, from `layers/php/composer.lock`. PHP and Composer
-  come from the host.
-- `just scan` reads the published image with
-  [skopeo](https://github.com/containers/skopeo), which must be on `PATH`;
-  so must it for `just ci`. CI runners already have it.
-- `just build` builds the image locally, without verifying the images it
-  builds from; `just ci-tools && .ci/bin/divbast-verify-images` does, with
-  cosign from `mise.toml`, and gh 2.102.0 or newer for a FrankenPHP
-  binary. With `-containerfile` and a layer's Containerfile,
-  `layers/dotnet/Containerfile`, `layers/python/Containerfile` or
-  `layers/node/Containerfile`, and `DHI_USERNAME` and `DHI_TOKEN` set,
-  it verifies that layer's.
+  pin, then installs the pinned toolchain from `mise.toml`.
+- `just build` builds the image, `localhost/chromium:dev`, without
+  verifying the images it builds from; `just ci-tools &&
+  .ci/bin/divbast-verify-images` does, with `DHI_USERNAME` and `DHI_TOKEN`
+  set.
 - `just test` builds, then runs the acceptance suite against the image,
   under `ENGINE`, docker unless it says podman.
-- `just lint` runs every lint gate, and needs a running Docker daemon, for
-  `docker build --check`, logged in to dhi.io for the .NET, Python and
-  Node layers' images, which it reads and, for the .NET layer, runs; and
-  the network, since `python-lint` checks the Python layer's locks
-  against PyPI, and `node-lint` the Node layer's pnpm pin against the
-  npm registry. `python-lint` also runs ruff and ty over the layer's
-  demo, and `node-lint` the Node layer's Go tests, ShellCheck and shfmt
-  over its check scripts, hadolint and `docker build --check`.
+- `just lint` runs every lint gate, and needs a running Docker daemon
+  logged in to dhi.io, for `docker build --check`.
+- `just scan` reads the published image with
+  [skopeo](https://github.com/containers/skopeo), which must be on `PATH`;
+  so must it for `just ci`.
 - `just ci` runs every gate, the scan included. Run it before committing.
 
 The recipes that call GitHub, pinact's and zizmor's, read a fine-grained

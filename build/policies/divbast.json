@@ -1,0 +1,13 @@
+{
+  "URLBlocklist": [
+    "chrome://*",
+    "chrome-untrusted://*",
+    "chrome-search://*",
+    "chrome-extension://*",
+    "devtools://*",
+    "file://*",
+    "view-source:*"
+  ],
+  "URLAllowlist": ["about:blank", "chrome://headless"],
+  "WebRtcIPHandling": "disable_non_proxied_udp"
+}

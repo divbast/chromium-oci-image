@@ -1,4 +1,63 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["github>divbast/renovate-config", "github>divbast/renovate-config:app"]
+  "extends": ["github>divbast/renovate-config", "github>divbast/renovate-config:app"],
+  "description": "ignorePaths replaces the presets' list, since Renovate does not merge the option, so it is that list with test/ added. test/go.mod replaces github.com/divbast/ci with ../.ci, the checkout just setup makes. Renovate's clone has no .ci, so Go cannot load the module there and Renovate leaves it alone. It follows the root module instead: after each Go update of the root module, go run ./cmd/modsync gives it the root's version and go.sum lines of each module both require, as the rule below says.",
+  "ignorePaths": ["**/node_modules/**", "**/bower_components/**", "**/vendor/**", "**/examples/**", "**/__tests__/**", "**/__fixtures__/**", "**/.mise/locks/**", "**/.config/mise/locks/**", "test/**"],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "The packages the Containerfile's closure stage downloads for Xvfb and the fonts, each pinned name=version on a line of its own, to Docker Hardened Images' own build: from DHI's own Debian repository, the one that stage's apt reads alone, whose amd64 and arm64 indexes carry the same versions. DHI deletes a superseded build, so a pin left behind fails the build until this moves it.",
+      "managerFilePatterns": ["/^Containerfile$/"],
+      "matchStrings": [" (?<depName>[a-z0-9][a-z0-9.+-]*)=(?<currentValue>[0-9][^\\s=;]*) \\\\"],
+      "datasourceTemplate": "deb",
+      "registryUrlTemplate": "https://dhi.io/deb/debian/main?suite=trixie&components=main&binaryArch=amd64"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "The packages the closure stage downloads move together, in one pull request, and merge once every check passes.",
+      "matchManagers": ["custom.regex"],
+      "matchDatasources": ["deb"],
+      "groupName": "DHI build packages",
+      "commitMessagePrefix": "build:",
+      "automerge": true
+    },
+    {
+      "description": "DHI's Playwright image is where Chromium comes from: the closure stage copies Debian's chromium packages out of it. A new tag, or a rebuild of the pinned one under a new digest, can bring a new Chromium, and merges once every check passes: the sandbox, launcher and page checks of the acceptance suite are what hold one back. The image's own version tag is not pinned here: the publish job reads it from the built image, with divbast-chromium version.",
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["dhi.io/playwright"],
+      "labels": ["chromium"],
+      "commitMessagePrefix": "chromium:",
+      "automerge": true
+    },
+    {
+      "description": "dhi.io/static, the runtime, names its tags by date, as 20250419-glibc-debian13, and docker versioning reads the date as the major version, so a newer dated tag is a major increment in the thousands. Renovate's default maxMajorIncrement of 500 would skip it without a word, and the runtime's glibc, CA certificates and time zones would stay on the old tag once Docker stops rebuilding it. 0 lifts the limit for this image alone, so a new dated tag on the same line, -glibc-debian13, arrives as a pull request like any other update.",
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["dhi.io/static"],
+      "maxMajorIncrement": 0
+    },
+    {
+      "description": "chromium-seccomp.json is Docker's default seccomp profile as divbast/ci pins it, with the syscalls Chromium's sandbox needs added, so it moves with the pin of divbast/ci, in the same pull request. Renovate's clone has no .ci, which the profile is written from, so go run ./cmd/divbast-ci-checkout first checks divbast/ci out into .ci at the commit the moved workflows call, as just ci-checkout does, then go -C test run ./cmd/divbast-seccomp-profile, the generator, which lives in the test module since it imports ci's contract, writes the profile from it; ci's Renovate allows both. Only the profile is committed: .ci is ignored by git. A new copy of Docker's profile in ci then changes the profile here, and the acceptance suite runs Chromium under it before the pull request merges.",
+      "matchManagers": ["github-actions"],
+      "matchPackageNames": ["divbast/ci"],
+      "postUpgradeTasks": {
+        "commands": ["go run ./cmd/divbast-ci-checkout", "go -C test run ./cmd/divbast-seccomp-profile"],
+        "fileFilters": ["chromium-seccomp.json"],
+        "executionMode": "branch",
+        "installTools": { "golang": {} }
+      }
+    },
+    {
+      "description": "The test module follows the root module: after a Go update of the root module, go mod tidy runs, then go run ./cmd/modsync gives test/go.mod the root's version, and test/go.sum the root go.sum's lines, of each module both require, and the pull request commits them with the update. modsync reads the four files and runs go mod edit alone, with no network and no checkout of divbast/ci, which ci's Renovate allows, and runs once for a branch however many updates it holds.",
+      "matchManagers": ["gomod"],
+      "matchFileNames": ["go.mod"],
+      "postUpdateOptions": ["gomodTidy"],
+      "postUpgradeTasks": {
+        "commands": ["go run ./cmd/modsync"],
+        "fileFilters": ["test/go.mod", "test/go.sum"],
+        "executionMode": "branch",
+        "installTools": { "golang": {} }
+      }
+    }
+  ]
 }

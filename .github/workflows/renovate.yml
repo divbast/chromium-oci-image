@@ -3,7 +3,7 @@
 
 # Renovate for this repository, through divbast/ci's renovate.yml. Renovate
 # merges its own pull requests only while the repository variable
-# OCI_IMAGE_TEMPLATE_AUTOMERGE is `enabled`, compared without regard to
+# CHROMIUM_AUTOMERGE is `enabled`, compared without regard to
 # case. Unset, empty or anything else turns automerge off from the next run.
 
 name: renovate
@@ -11,10 +11,10 @@ name: renovate
 on:
   # Every morning. This cron is Renovate's only clock: the preset sets no
   # schedule of its own, so a run GitHub starts late still opens its pull
-  # requests instead of finding itself outside a window. 16:54 UTC is 03:54
-  # in Melbourne under daylight saving, 02:54 outside it.
+  # requests instead of finding itself outside a window. 18:18 UTC is 05:18
+  # in Melbourne under daylight saving, 04:18 outside it.
   schedule:
-    - cron: '54 16 * * *'
+    - cron: '18 18 * * *'
   # A tick on the Dependency Dashboard takes effect now, not tomorrow.
   issues:
     types: [edited]
@@ -41,9 +41,9 @@ permissions: {}
 jobs:
   renovate:
     name: renovate
-    uses: divbast/ci/.github/workflows/renovate.yml@76880ce7a0ec6f82f2056d1078847b473932c32a # v5.10.0
+    uses: divbast/ci/.github/workflows/renovate.yml@a9b9ce08716e8a3b34aa1d5e80b5819f15b801e4 # v5.16.0
     with:
-      automerge: ${{ vars.OCI_IMAGE_TEMPLATE_AUTOMERGE == 'enabled' }}
+      automerge: ${{ vars.CHROMIUM_AUTOMERGE == 'enabled' }}
       # The DHI login, without which dhi.io answers nothing: Renovate looks
       # up the pins of Docker Hardened Images with it. An app whose
       # divbast/infra entry has no dhi = true reads both empty, and

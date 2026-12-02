@@ -10,10 +10,10 @@ name: stall
 
 on:
   schedule:
-    # Midway between two daily slots, which GitHub starts hours after
-    # build.yml's 19:07 UTC. Six minutes after the LibreSpeed image's stall
-    # check, so the two never start together.
-    - cron: '35 12 * * *'
+    # After build.yml's 22:34 UTC slot, which GitHub starts late, and in
+    # a minute no other repository's stall check shares. 23:52 UTC is 10:52
+    # in Melbourne under daylight saving, 09:52 outside it.
+    - cron: '52 23 * * *'
   workflow_dispatch:
 
 permissions: {}
@@ -26,11 +26,11 @@ concurrency:
 jobs:
   stall:
     name: stall
-    uses: divbast/ci/.github/workflows/stall.yml@76880ce7a0ec6f82f2056d1078847b473932c32a # v5.10.0
+    uses: divbast/ci/.github/workflows/stall.yml@a9b9ce08716e8a3b34aa1d5e80b5819f15b801e4 # v5.16.0
     with:
       # No slots: they count the slots that should have published, and this
-      # repository publishes nothing to ghcr.io. An app turns them on once
-      # its first image is public: README.md's "Making a new app", step 8.
+      # repository publishes nothing to ghcr.io yet. They go on once its
+      # first image is public.
       checks: '["open","stuck","renovate","lookups","starved","flaky"]'
     # Everything stall.yml's job asks for, slots or not: a called job that
     # asks for more than its caller grants fails.

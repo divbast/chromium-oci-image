@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: BSD-2-Clause
+# SPDX-FileCopyrightText: 2026 Aryan Ameri <github@aryan.ameri.coffee>
+
+# A stand-in for chroot ROOT /tmp/env LD_TRACE_LOADED_OBJECTS=1 LOADER
+# FILE, for prune.sh's own trace: prints, as the loader does, each
+# library ROOT/.trace/FILE names.
+set -euo pipefail
+root=$1
+file=${!#}
+if [[ -f "${root}/.trace${file}" ]]; then
+	while IFS= read -r lib; do
+		printf '\t%s => %s (0x0000ffff00000000)\n' "${lib##*/}" "${lib}"
+	done <"${root}/.trace${file}"
+fi
