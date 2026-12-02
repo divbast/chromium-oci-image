@@ -82,6 +82,8 @@ const (
 //	pdf                 the page prints to a PDF
 //	wait:S              wait S seconds, for what a page does on its own
 //	titled:P            the page's title starts with P
+//	notblocked:URL      Page.navigate to URL is not refused by policy,
+//	                    whatever else Chromium answers
 //	blocked:URL         URL is refused by Chromium's policy, whether
 //	                    Page.navigate or the page's own script goes
 //	                    there: no page of it loads
@@ -143,7 +145,7 @@ type sessionRun struct {
 func (s *sessionRun) run(ctx context.Context, name, value string) bool {
 	out := s.out
 	switch name {
-	case "goto", "title", "titled", "shot", "crash", "hold", "login", "blocked", "pdf":
+	case "goto", "title", "titled", "shot", "crash", "hold", "login", "blocked", "notblocked", "pdf":
 		if s.p == nil {
 			out.Record(false, "step "+name, "an open page", "no page: open one first")
 			return false
@@ -218,6 +220,10 @@ func (s *sessionRun) run(ctx context.Context, name, value string) bool {
 		s.logins = given
 	case "blocked":
 		s.blocked(ctx, value)
+	case "notblocked":
+		errText, err := s.p.Goto(ctx, value)
+		out.Record(err == nil && errText != blockedError, "Page.navigate to "+value+" is not refused by policy",
+			"anything but "+blockedError, fmt.Sprintf("%q, %v", errText, err))
 	case "wait":
 		secs, err := strconv.Atoi(value)
 		if err != nil || secs < 1 {

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/coder/websocket"
 )
@@ -476,7 +477,11 @@ func (p *page) AnswerLogins(ctx context.Context, user, pass string) (func() int6
 }
 
 // Goto navigates the page to u and waits for its load event. It returns
-// the error text Chromium gave, empty when the page committed.
+// the error text Chromium gave, empty when the page committed. When
+// Chromium refuses the navigation, it answers with the error text at
+// once, and loads its error page in the frame afterwards: Goto waits
+// for that page's load too, so that what the test reads next is the
+// error page, and never the document before it.
 func (p *page) Goto(ctx context.Context, u string) (string, error) {
 	mark := p.c.Mark()
 	res, err := p.c.Call(ctx, p.Session, "Page.navigate", map[string]any{"url": u})
@@ -488,18 +493,32 @@ func (p *page) Goto(ctx context.Context, u string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	wctx := ctx
 	if r.ErrorText != "" {
-		return r.ErrorText, nil
+		var cancel context.CancelFunc
+		wctx, cancel = context.WithTimeout(ctx, errorPageWithin)
+		defer cancel()
 	}
-	_, err = p.c.WaitEvent(ctx, mark, func(m message) bool {
+	_, err = p.c.WaitEvent(wctx, mark, func(m message) bool {
 		if m.SessionID != p.Session || m.Method != "Page.lifecycleEvent" {
 			return false
 		}
 		var e struct{ Name, LoaderID string }
-		return json.Unmarshal(m.Params, &e) == nil && e.Name == "load" && e.LoaderID == r.LoaderID
+		if json.Unmarshal(m.Params, &e) != nil || e.Name != "load" {
+			return false
+		}
+		// The error page comes under a loader of its own
+		return r.ErrorText != "" || e.LoaderID == r.LoaderID
 	})
-	return "", err
+	if err != nil && r.ErrorText != "" {
+		return r.ErrorText, fmt.Errorf("the error page Chromium loads in its place did not load within %s: %w", errorPageWithin, err)
+	}
+	return r.ErrorText, err
 }
+
+// errorPageWithin bounds the wait for the error page Chromium loads in
+// place of a page it refused.
+const errorPageWithin = 30 * time.Second
 
 // Eval evaluates expression in the page and returns its value as JSON.
 func (p *page) Eval(ctx context.Context, expression string) (json.RawMessage, error) {

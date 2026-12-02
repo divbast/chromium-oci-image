@@ -9,8 +9,8 @@ import "testing"
 // sends it to Chromium's own pages and to the container's files, by
 // Page.navigate and by the page's own script: the image's managed policy
 // refuses each, Chromium shows its blocked-page error, and no page of
-// them loads; chrome://headless, the one allowed, is empty. A page on
-// the public internet still loads, and its
+// them loads; chrome://headless, the one allowed, is not refused by the
+// policy, and holds no page. A page on the public internet still loads, and its
 // screenshot and PDF, what changedetection.io takes of a page, still
 // work.
 func TestInternalPagesBlocked(t *testing.T) {
@@ -21,9 +21,10 @@ func TestInternalPagesBlocked(t *testing.T) {
 			"blocked:chrome://inspect", "blocked:file:///proc/1/status",
 			"blocked:chrome://version", "blocked:devtools://devtools/bundled/inspector.html",
 			"blocked:view-source:"+l.fixtureURL("/"),
-			// The one chrome:// page allowed, the empty page headless
-			// Chromium starts on, which --dump-dom needs: it has no title of its own
-			"goto:chrome://headless", "title:chrome://headless/",
+			// The one chrome:// address allowed, which headless Chromium
+			// starts on and --dump-dom needs: the policy lets it through,
+			// and Chromium has no page there for a client to open
+			"notblocked:chrome://headless",
 			"goto:"+l.fixtureURL("/"), "title:"+fixtureTitle, "shot", "pdf")
 	}
 }

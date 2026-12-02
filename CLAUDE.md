@@ -141,15 +141,19 @@ this project's one record of LLM involvement.
   `URLBlocklist` refuses `chrome://`, `chrome-untrusted://`,
   `chrome-search://`, `chrome-extension://`, `devtools://`, `file://`
   and `view-source:`, with `about:blank` allowed, and
-  `chrome://headless`, the empty page headless Chromium starts on, which
+  `chrome://headless`, the address headless Chromium starts on, which
   `--dump-dom` needs (with it blocked, `TestSandboxUnderProfile` printed
-  no DOM); and it sets
+  no DOM); `Page.navigate` there gets `net::ERR_INVALID_URL`, so no
+  client can open a page by it; and it sets
   `WebRtcIPHandling` (below). It is copied after
   `prune`, which never sees it. `TestInternalPagesBlocked` sends a page
   to `chrome://inspect`, `file:///proc/1/status` and the rest, by
   `Page.navigate` and by the page's own script, and holds each to
   `net::ERR_BLOCKED_BY_ADMINISTRATOR` and Chromium's "This page is
-  blocked" page; without the policy, each loaded. A screenshot and
+  blocked" page; without the policy, each loaded. The probe's `Goto`
+  waits for the error page's load before anything reads the page, since
+  Chromium answers a refused `Page.navigate` before its error page has
+  loaded. A screenshot and
   `Page.printToPDF` still work
 - **No UDP leaves a session.** The filter carries TCP alone, QUIC is off
   (`--disable-quic`), and the policy's `WebRtcIPHandling` is
