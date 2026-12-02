@@ -834,8 +834,8 @@ the same purpose, at one pinned release of it:
   image it builds from is verified, the acceptance suite against each
   under Docker and rootless Podman, and the scan. Its `required` job is
   the one check `main`'s ruleset requires. From the daily slot and the
-  button, on `main`, it then calls `app-publish.yml`, which rehearses
-  until the image is ready to publish.
+  button, on `main`, it then calls `app-publish.yml`, which publishes
+  `ghcr.io/divbast/chromium` when `main` moved since the published image.
 - `renovate.yml` runs Renovate.
 - `stall.yml` fails, and GitHub emails you, when a Renovate pull request
   has been open more than 14 days or red or pending for more than a day, or
