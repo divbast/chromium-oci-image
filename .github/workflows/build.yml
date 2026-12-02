@@ -93,12 +93,6 @@ jobs:
       # Chromium it ships.
       version-command: '["/usr/local/bin/divbast-chromium","version"]'
       description: Debian's Chromium, with both of its sandbox layers under a seccomp profile it ships. Zero capabilities, read-only root, non-root, no shell
-      # Decides against image, then pushes, attests and verifies in a
-      # registry the job starts for itself, so nothing reaches ghcr.io.
-      # divbast/ci fails the publish job in any repository but the template
-      # that keeps this line, so the image publishes nothing until it is
-      # removed, once the image is ready to publish.
-      rehearse: true
     # Everything app-publish.yml's job asks for, rehearsing or not: a called
     # job that asks for more than its caller grants fails.
     permissions:

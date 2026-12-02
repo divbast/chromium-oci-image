@@ -11,12 +11,13 @@ runs in. That needs a seccomp profile of its own, `chromium-seccomp.json`,
 which the repository and the image ship: no engine's default filter lets
 Chromium's namespace sandbox start without a capability.
 
-The image is to be `ghcr.io/divbast/chromium`, a general browser other
+The image is `ghcr.io/divbast/chromium`, a general browser other
 divbast images connect to over the Chrome DevTools Protocol. Its PID 1,
 `divbast-chromium serve`, takes connections on port 3000 and starts one
 sandboxed Chromium per connection, after checking at boot that a
-renderer starts in its seccomp-bpf sandbox. It publishes nothing to
-ghcr.io: its publish job rehearses. The organisation's settings, rulesets
+renderer starts in its seccomp-bpf sandbox. It publishes to
+`ghcr.io/divbast/chromium`, tagged with Chromium's version and `latest`.
+The organisation's settings, rulesets
 and Renovate wiring live in `divbast/infra`.
 
 ## CRITICAL: Git Commit Message Format
