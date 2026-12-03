@@ -9,8 +9,8 @@ non-root user, and still keeps both of Chromium's sandbox layers. Other
 programs, such as changedetection.io, connect to it over the Chrome
 DevTools Protocol, as they connect to sockpuppetbrowser.
 
-The image is to be published as `ghcr.io/divbast/chromium`; it is not
-published yet. Its program, `divbast-chromium`, takes DevTools
+The image is published as `ghcr.io/divbast/chromium`. Its program,
+`divbast-chromium`, takes DevTools
 connections on port 3000 and starts one sandboxed Chromium for each
 connection, which it stops when the connection ends. The image needs a
 seccomp profile of its own, `chromium-seccomp.json`. Without it, the
@@ -134,7 +134,8 @@ openssl rand -hex 32 > secrets/chromium-token
 ```
 
 The client connects to `ws://chromium:3000/?token=<the token>`. The
-changedetection.io image (not published yet) makes that address itself,
+[changedetection.io image](https://github.com/divbast/changedetection-oci-image)
+makes that address itself,
 from the same token file, named in its own `CHROMIUM_TOKEN_FILE`, and the
 browser's name and port, so both containers read one file and no address
 is written anywhere.
@@ -145,7 +146,12 @@ in to it, on its settings pages. The token therefore keeps other programs
 on the network away from the browser, but not changedetection.io's own
 users, nor anyone who can read its log. Put the browser on a network that
 only changedetection.io shares, as the Compose example below does, and
-treat changedetection.io's log as holding the token.
+treat changedetection.io's log as holding the token. changedetection.io
+logs at `DEBUG` unless you say otherwise, and writes the URL, token
+included, at `INFO`, once for every check that uses the browser, so
+`LOGGER_LEVEL=INFO` still writes it. `LOGGER_LEVEL=WARNING` leaves those
+lines out; an error that comes from the browser connection can still
+quote the URL.
 
 ### Docker
 
@@ -222,10 +228,11 @@ WantedBy=default.target
 
 ### Compose, with changedetection.io
 
-The changedetection.io image (not published yet) is to be published as
-`ghcr.io/divbast/changedetection`, and its own README will give its
-settings in full. Its service below is a sketch of how the two fit
-together: it reads the browser's token from the same secret, and finds
+The changedetection.io image is
+[`ghcr.io/divbast/changedetection`](https://github.com/divbast/changedetection-oci-image),
+and its own README gives its settings in full. Its service below is the
+one from that README, and shows how the two fit together: it reads the
+browser's token from the same secret, and finds
 the browser by the name `chromium` on port 3000.
 
 ```yaml
@@ -240,12 +247,16 @@ services:
       # The same token as the browser's, from the same secret: the image
       # makes the browser's address from it
       CHROMIUM_TOKEN_FILE: /run/secrets/chromium-token
+      # Leaves out the lines that write the browser's address, token
+      # included, on every check; an error from the browser can still
+      # quote it
+      LOGGER_LEVEL: WARNING
       # To watch a page on your own network, uncomment this here and on
       # the chromium service below: both must allow it
       # ALLOW_IANA_RESTRICTED_ADDRESSES: "true"
     secrets: [chromium-token]
     tmpfs:
-      - /tmp:rw,noexec,nosuid,nodev
+      - /tmp:rw,noexec,nosuid,nodev,size=2g
     volumes:
       - changedetection-data:/datastore
     ports:
@@ -296,7 +307,7 @@ volumes:
   who can still see it.
 - Port 3000 is not published: changedetection.io reaches the browser over
   the `browser` network, by the name `chromium`.
-- changedetection.io's `/tmp` size is given in its own README.
+- changedetection.io's `/tmp` is 2 GiB, as its own README gives it.
 
 ### Rootless engines
 
@@ -837,9 +848,17 @@ the same purpose, at one pinned release of it:
   button, on `main`, it then calls `app-publish.yml`, which publishes
   `ghcr.io/divbast/chromium` when `main` moved since the published image.
 - `renovate.yml` runs Renovate.
-- `stall.yml` fails, and GitHub emails you, when a Renovate pull request
-  has been open more than 14 days or red or pending for more than a day, or
-  when Renovate has not succeeded in a day.
+- `stall.yml` fails, and GitHub emails you, when:
+  - a Renovate pull request has been open more than 14 days, red for more
+    than 24 hours since it opened, or pending for more than 24 hours since
+    its last push;
+  - Renovate has had no successful run in 48 hours;
+  - 2 or more daily slots did not publish `main` as
+    `ghcr.io/divbast/chromium:latest`, or that image is private;
+  - a dependency Renovate failed to look up has stayed on its Dependency
+    Dashboard for 24 hours, or an update has waited there more than 7
+    days, under Pending Status Checks or Awaiting Schedule;
+  - a job both failed and passed on one commit.
 
 ### Dependency updates
 
