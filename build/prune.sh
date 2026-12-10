@@ -37,6 +37,7 @@
 # in name order. On failure it prints one ERROR line on stderr for each
 # fault, and deletes nothing.
 set -euo pipefail
+shopt -s inherit_errexit
 export LC_ALL=C
 
 usage="usage: prune CHECK OUT LISTS [-x FILE]... PACKAGE..."
