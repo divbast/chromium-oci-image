@@ -9,7 +9,7 @@ module github.com/divbast/chromium-oci-image/test
 go 1.27.4
 
 require (
-	github.com/coder/websocket v1.8.15
+	github.com/coder/websocket v1.8.16
 	github.com/divbast/ci v0.0.0-00010101000000-000000000000
 )
 
