@@ -87,8 +87,11 @@ seccomp-check:
 # modules: when ci changes one of those, the copy here must follow it, in
 # the pull request that moves the pin.
 
-# Every Go gate but the tests, in both modules, and the two modules in step
+# Every Go gate but the tests, in both modules, and the two modules in
+# step. ci's go-lint runs ci-checkout-copy as a dependency; here it runs
+# from the body, so the justfile still parses before .ci exists
 go-lint:
+    {{ just_executable() }} ci-checkout-copy
     go run ./cmd/modsync -check
     go build ./...
     go vet ./...

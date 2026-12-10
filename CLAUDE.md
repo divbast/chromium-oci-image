@@ -199,7 +199,7 @@ be measured, in CI.
 Every stage is a Docker Hardened Image, by tag and digest, and CI checks
 Docker's signature on each before anything is built:
 
-- **`playwright`**, DHI's Playwright image, which installs Debian's
+- **`playwright`**, DHI's Playwright image, which installs the
   chromium packages with dpkg. Nothing runs in it: the closure stage
   mounts it and reads it
 - **`runtime`**, DHI's `static` image with glibc on Debian 13: glibc,
@@ -216,10 +216,13 @@ Docker's signature on each before anything is built:
   grype reports the packaging note in libzstd, libsystemd and
   util-linux's libraries as packages of their own, keyed under Debian
   rather than DHI, and divbast-scan refuses the report. A package the
-  runtime has is the runtime's. Then Xvfb and the Noto fonts, DHI
-  `.deb`s pinned one ` name=version \` a line, which Renovate's deb
-  manager reads, unpacked with their control files, as Calibre's runtime
-  libraries are; and `apt-get check` over everything, counting every
+  runtime has is the runtime's. Then Xvfb, `x11-xkb-utils` and the Noto
+  fonts, the roots of `apt.toml`'s `closure` stage, with what they need
+  that neither the runtime nor Chromium's packages hold: DHI `.deb`s at
+  exactly the builds and sha256s `apt.lock.json` locks for the
+  architecture, which ci's `apt-locked download closure` fetches,
+  unpacked with their control files, as Calibre's runtime libraries are;
+  and `apt-get check` over everything, counting every
   line of its report (Pre-Depends, Depends, Breaks, Conflicts), which may
   find only the runtime's `ca-certificates` asking for `openssl`. Each
   package's files are listed in `/lists`, for `prune`
@@ -287,8 +290,9 @@ the server's Popen, each other `execl` shape with it, and has
   seccomp profile, and `go/golangci.yml`. A change to ci reaches this
   repository only through the Renovate pull request that moves every pin
   of it at once
-- **divbast/renovate-config**, the presets `renovate.json` extends, beside
-  this repository's own manager for the closure stage's packages
+- **divbast/renovate-config**, the presets `renovate.json` extends: its
+  managers read `apt.toml`'s roots, images and index date, and its rule
+  regenerates `apt.lock.json` in the same pull request
 - **divbast/infra**, the repository's settings, rulesets, `renovate`
   environment, `CHROMIUM_AUTOMERGE`, and the DHI login
 
@@ -306,7 +310,13 @@ the server's Popen, each other `execl` shape with it, and has
   and `divbast-seccomp-profile -check`.
   Needs Docker logged in to dhi.io, for `docker build --check`
 - `go run ./cmd/divbast-ci-checkout`: what `just ci-checkout` does, in
-  Go, for Renovate's clone, where just is not installed
+  Go, for Renovate's clone, where just is not installed. It is a
+  byte-for-byte copy of divbast/ci's, which `just lint` checks
+- `go -C .ci run ./cmd/divbast-apt-lock -C ..`, with `DHI_USERNAME` and
+  `DHI_TOKEN` set: `apt.lock.json` again, from `apt.toml`. It runs
+  `build/closure.sh` over the Playwright image `apt.toml` names, so the
+  lock holds only what Chromium's packages lack. `just lint` runs its
+  `-check`, offline
 - `go run ./cmd/modsync`: gives the test module the root module's
   version and go.sum lines of each module both require
 - `go -C test run ./cmd/divbast-seccomp-profile`: `chromium-seccomp.json` again,

@@ -671,12 +671,15 @@ ways:
 The image is Docker Hardened Images' `static` image with glibc, on Debian
 13, which holds nothing but glibc, libgcc, CA certificates, time zones and
 the `nonroot` user, with no shell and no package manager. Chromium comes
-from DHI's Playwright image, which installs Debian's `chromium` package:
+from DHI's Playwright image, which installs the `chromium` package:
 the build copies `chromium`, `chromium-common` and every package they
 depend on out of it, file by file as the package lists name them, with
 each package's record, so scanners see every package. Xvfb, for Chromium
 with a window, and the Noto core, CJK and colour emoji fonts come from
-DHI's package repository, each pinned to an exact version. Every image the
+DHI's package repository, with the packages they need that Chromium's
+do not bring: `apt.lock.json` locks each to an exact version and file
+hash, worked out from `apt.toml` with the Playwright image's Chromium
+packages counted as present. Every image the
 build uses is pinned by tag and digest, and CI checks Docker's signature
 on each before it builds.
 
@@ -700,7 +703,7 @@ setgid, and the build fails if one is.
 
 ### What the image leaves out
 
-Debian's Chromium packages ask for more than Chromium needs in a
+Chromium's packages ask for more than Chromium needs in a
 container. The image leaves these out:
 
 - systemd, its init and service tools, and the older init scripts
@@ -864,7 +867,9 @@ the same purpose, at one pinned release of it:
 
 Renovate opens a pull request for each pin that moves: DHI's Playwright
 image, which brings each new Chromium, and the other DHI images, by tag
-and digest; the Xvfb and font packages; the Go module the launcher uses;
+and digest; the Xvfb and font packages in `apt.toml`, and the date of
+DHI's package index, each with `apt.lock.json` worked out again in the
+same pull request; the Go module the launcher uses;
 divbast/ci, with the seccomp profile written again from its new copy of
 Docker's default profile; and the tools in `mise.toml`. It merges its
 own pull requests once every check passes, while the repository
