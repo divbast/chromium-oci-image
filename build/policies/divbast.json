@@ -9,5 +9,6 @@
     "view-source:*"
   ],
   "URLAllowlist": ["about:blank", "chrome://headless"],
+  "DefaultSearchProviderEnabled": false,
   "WebRtcIPHandling": "disable_non_proxied_udp"
 }

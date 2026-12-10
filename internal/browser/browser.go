@@ -186,7 +186,12 @@ func argv(bin string, o options.Options, profile, proxyAddr string) []string {
 		"--no-service-autorun",
 		"--metrics-recording-only",
 		"--disable-search-engine-choice-screen",
-		"--disable-features=Translate,MediaRouter,DialMediaRouteProvider,OptimizationHints,NetworkTimeServiceQuerying",
+		// AimEnabled stops the AI Mode eligibility request to
+		// www.google.com at start, and PreconnectToSearch the early
+		// connection to the default search engine. Both reach out on
+		// their own when the search engine is Google, which is
+		// Chromium's own default
+		"--disable-features=Translate,MediaRouter,DialMediaRouteProvider,OptimizationHints,NetworkTimeServiceQuerying,AimEnabled,PreconnectToSearch",
 		// Two checks no switch turns off, Google sign-in's account list
 		// and the components' update check, sent to names under
 		// .invalid, which never resolve: the egress filter refuses them

@@ -145,8 +145,12 @@ this project's one record of LLM involvement.
   `chrome://headless`, the address headless Chromium starts on, which
   `--dump-dom` needs (with it blocked, `TestSandboxUnderProfile` printed
   no DOM); `Page.navigate` there gets `net::ERR_INVALID_URL`, so no
-  client can open a page by it; and it sets
-  `WebRtcIPHandling` (below). It is copied after
+  client can open a page by it; it sets
+  `DefaultSearchProviderEnabled: false` (with Google as the default search
+  engine Chromium contacts www.google.com at start; the JSON file cannot
+  hold a comment, so this is its note, and `AimEnabled` and
+  `PreconnectToSearch` in `--disable-features` stop the same two requests);
+  and `WebRtcIPHandling` (below). It is copied after
   `prune`, which never sees it. `TestInternalPagesBlocked` sends a page
   to `chrome://inspect`, `file:///proc/1/status` and the rest, by
   `Page.navigate` and by the page's own script, and holds each to

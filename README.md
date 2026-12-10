@@ -595,6 +595,13 @@ before, and so do screenshots and printing to PDF. One `chrome://`
 address is let through, `chrome://headless`, which Chromium starts on
 without a window; it holds no page a client can open.
 
+The same policy turns the default search engine off
+(`DefaultSearchProviderEnabled: false`), as does the `--disable-features`
+list's `AimEnabled` and `PreconnectToSearch`. Chromium's own default is
+Google, and with it Chromium sends a request to www.google.com when it
+starts, with no page open. With no default search engine, an idle
+browser sends nothing.
+
 ### Logs
 
 The launcher writes one line for each connection refused or closed, and
