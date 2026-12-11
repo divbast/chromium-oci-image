@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: BSD-2-Clause
+# SPDX-FileCopyrightText: 2026 Aryan Ameri <github@aryan.ameri.coffee>
+
+# The Debian packages the Containerfile's closure stage downloads from
+# Docker Hardened Images' own repository, each root as name=version.
+# divbast/ci's divbast-apt-lock resolves the stage, for amd64 and arm64,
+# into apt.lock.json, each package at its exact build and with its .deb's
+# sha256, and the stage downloads exactly that list with ci's apt-locked.
+# After any change here, run `go -C .ci run ./cmd/divbast-apt-lock -C ..`
+# with DHI_USERNAME and DHI_TOKEN set; `just lint` fails until the lock is
+# apt.toml's. Renovate moves the roots, the images and the index date, and
+# regenerates the lock in the same pull request. Each image must be the
+# one the Containerfile names for it.
+
+[index]
+url = "https://dhi.io/deb/debian/main"
+suite = "trixie"
+date = "20261210143156"
+
+# Xvfb, for Chromium with a window, xkbcomp's package, and the Noto fonts
+# pages are drawn with, with whatever they need that neither the runtime
+# nor Chromium's packages hold. The stage runs in the toolchain image,
+# the closure stage's FROM. status_image is the runtime, which the files
+# are unpacked over. The overlay is closure.sh run over the Playwright
+# image, as the stage runs it: Chromium's packages and what they need,
+# whose status.d entries count as installed, so the lock adds only what
+# they lack. The runtime's own ca-certificates names openssl, which DHI's
+# static image leaves out and the image does not need: that one unmet
+# relation is allowed, as the stage's apt-get check allows it.
+[[stage]]
+name = "closure"
+image = "dhi.io/golang:1.27.5-debian13-dev@sha256:add235f8af7655d3fe477a814b428828dbf21ed0e201953fa3785603e97ab221"
+kind = "download"
+status_image = "dhi.io/static:20250419-glibc-debian13@sha256:6bb8c68c03c10c1685f2aa349a01fec1d50c566b6feb1431f2dbefdde971f172"
+overlay = { image = "dhi.io/playwright:1.65.2-debian13@sha256:3a765439dbddadd0183c1e5e6231bea66822c87904278e2914e7696adfdc4249", script = "build/closure.sh", args = ["/overlay", "/runtime/var/lib/dpkg/status.d", "/out", "/lists", "chromium", "chromium-common"] }
+allow_unmet = ["ca-certificates:openssl"]
+packages = [
+  "fonts-noto-cjk=1:20240730+repack1-1+deb13u0+dhi0",
+  "fonts-noto-color-emoji=2.051-0+deb13u1+dhi0",
+  "fonts-noto-core=20201225-2+deb13u0+dhi0",
+  "fonts-noto-mono=20201225-2+deb13u0+dhi0",
+  "x11-xkb-utils=7.7+9+deb13u0+dhi1",
+  "xvfb=2:21.1.16-1.3+deb13u4+dhi2",
+]

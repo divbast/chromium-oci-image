@@ -50,7 +50,7 @@ func TestCheckSandboxPasses(t *testing.T) {
 		"--no-service-autorun",
 		"--metrics-recording-only",
 		"--disable-search-engine-choice-screen",
-		"--disable-features=Translate,MediaRouter,DialMediaRouteProvider,OptimizationHints,NetworkTimeServiceQuerying",
+		"--disable-features=Translate,MediaRouter,DialMediaRouteProvider,OptimizationHints,NetworkTimeServiceQuerying,AimEnabled,PreconnectToSearch",
 		"--gaia-url=https://gaia.invalid",
 		"--component-updater=url-source=https://components.invalid",
 		"--remote-debugging-address=127.0.0.1",

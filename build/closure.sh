@@ -39,6 +39,7 @@
 # version, in name order. On failure it prints one ERROR line on stderr
 # for each fault, and copies nothing more.
 set -euo pipefail
+shopt -s inherit_errexit
 export LC_ALL=C
 
 if (($# < 5)); then

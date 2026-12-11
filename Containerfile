@@ -28,21 +28,24 @@ RUN rm /etc/apt/sources.list.d/debian.sources
 # /var/lib/dpkg/status.d byte for byte, so scanners list it: closure.sh
 # says how. Then Xvfb, for Chromium with a window, and the fonts pages are
 # drawn with, Liberation's, which Chromium's packages bring, and Noto's
-# core, CJK and colour emoji sets: each a pinned .deb from DHI's
-# repository, one name=version a line, which Renovate's deb manager reads,
-# with what they need beyond the packages above, unpacked into /out with
-# its control file in status.d, as Calibre's runtime libraries are, and
-# its md5sums beside it, as closure.sh writes them, so scanners know
-# each package's files. DHI
-# deletes a superseded build, so a pin can fail the build until
-# Renovate's pull request moves it. A .deb the runtime or Chromium's
-# packages already hold fails the build. No maintainer script runs, and
-# none is needed: the libraries are found in the loader's default
-# directories. apt-get check then holds every package's relations, its
-# Pre-Depends, Depends, Breaks and Conflicts, to what the image ships,
-# before any is pruned, with one exception: the runtime's own
-# ca-certificates names openssl, which DHI's static image leaves out, and
-# the image needs no more than the certificates. Every line of apt's
+# core, CJK and colour emoji sets, with whatever they need beyond the
+# packages above: apt.toml's closure stage, downloaded by ci's apt-locked
+# at exactly the builds and sha256s apt.lock.json locks for the
+# architecture. divbast-apt-lock resolves that lock against the runtime
+# and the packages closure.sh copies, by running closure.sh over the same
+# Playwright image, so a new Playwright image that brings other packages
+# gets a lock that fills the gap; Renovate moves apt.toml with the image
+# and regenerates the lock in the same pull request. Each .deb is
+# unpacked into /out with its control file in status.d, as Calibre's
+# runtime libraries are, and its md5sums beside it, as closure.sh writes
+# them, so scanners know each package's files. A .deb the runtime or
+# Chromium's packages already hold fails the build. No maintainer script
+# runs, and none is needed: the libraries are found in the loader's
+# default directories. apt-get check then holds every package's
+# relations, its Pre-Depends, Depends, Breaks and Conflicts, to what the
+# image ships, before any is pruned, with one exception: the runtime's
+# own ca-certificates names openssl, which DHI's static image leaves out,
+# and the image needs no more than the certificates. Every line of apt's
 # report counts, so that exception alone is allowed, exactly.
 FROM toolchain AS closure
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
@@ -52,20 +55,12 @@ RUN --mount=type=bind,from=playwright,target=/playwright \
     closure /playwright /runtime/var/lib/dpkg/status.d /out /lists chromium chromium-common >/tmp/packages \
     && cat /tmp/packages \
     && echo "$(wc -l </tmp/packages) packages copied from the Playwright image"
-WORKDIR /tmp/debs
-RUN apt-get update; \
-    apt-get download \
-        fonts-noto-cjk=1:20240730+repack1-1+deb13u0+dhi0 \
-        fonts-noto-color-emoji=2.051-0+deb13u1+dhi0 \
-        fonts-noto-core=20201225-2+deb13u0+dhi0 \
-        fonts-noto-mono=20201225-2+deb13u0+dhi0 \
-        libfontenc1=1:1.1.8-1+deb13u0+dhi1 \
-        libunwind8=1.8.1-0.1+deb13u0+dhi0 \
-        libxfont2=1:2.0.6-1+deb13u1+dhi1 \
-        x11-xkb-utils=7.7+9+deb13u0+dhi1 \
-        xserver-common=2:21.1.16-1.3+deb13u4+dhi2 \
-        xvfb=2:21.1.16-1.3+deb13u4+dhi2 \
-        ; \
+ARG TARGETARCH
+# divbast-ci is the named build context ci's builds pass, which hadolint cannot know
+# hadolint ignore=DL3022
+COPY --from=divbast-ci share/apt-lock/apt-locked /usr/local/bin/
+COPY apt.lock.json /tmp/
+RUN apt-locked download closure /tmp/debs; \
     for deb in /tmp/debs/*.deb; do \
         name=$(dpkg-deb -f "${deb}" Package); \
         if [[ -e "/runtime/var/lib/dpkg/status.d/${name}" ]]; then \
@@ -73,7 +68,7 @@ RUN apt-get update; \
             exit 1; \
         fi; \
         if [[ -e "/out/var/lib/dpkg/status.d/${name}" ]]; then \
-            echo "ERROR: Chromium's packages already hold ${name}: remove it from the list" >&2; \
+            echo "ERROR: Chromium's packages already hold ${name}: regenerate apt.lock.json" >&2; \
             exit 1; \
         fi; \
         dpkg-deb -x "${deb}" /out; \
@@ -98,10 +93,10 @@ RUN apt-get update; \
     if ! { { ((code == 0)) && [[ ! -s /tmp/problems ]]; } \
         || { ((code != 0)) && cmp -s /tmp/problems /tmp/allowed; }; }; then \
         cat /tmp/check >&2; \
-        echo "ERROR: apt-get check finds a relation the image's packages do not meet, beyond the runtime's own ca-certificates asking for openssl: add what a package needs to the list above" >&2; \
+        echo "ERROR: apt-get check finds a relation the image's packages do not meet, beyond the runtime's own ca-certificates asking for openssl: regenerate apt.lock.json from apt.toml" >&2; \
         exit 1; \
     fi; \
-    rm -rf /out/usr/share/man /out/usr/share/lintian /out/usr/share/bug /tmp/debs/*.deb /tmp/status /tmp/check /tmp/problems /tmp/allowed /tmp/ctl /var/lib/apt/lists/*; \
+    rm -rf /out/usr/share/man /out/usr/share/lintian /out/usr/share/bug /tmp/status /tmp/check /tmp/problems /tmp/allowed /tmp/ctl /tmp/debs /var/lib/apt/lists/*; \
     echo "$(find /out/var/lib/dpkg/status.d -type f ! -name '*.md5sums' | wc -l) packages in all"
 
 # Only the packages the image uses ship: prune.sh keeps Chromium's two

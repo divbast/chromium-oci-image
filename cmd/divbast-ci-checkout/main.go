@@ -3,10 +3,12 @@
 
 // Command divbast-ci-checkout checks divbast/ci out into .ci at the one
 // commit the workflows call it at, as `just ci-checkout` does, for where
-// just is not installed: Renovate's pull request that moves the pin of
-// divbast/ci runs it before divbast-seccomp-profile, which reads .ci, so
-// the profile is written from Docker's default profile at the new pin.
-// It imports nothing from divbast/ci, so it builds before .ci exists.
+// just is not installed: a repository's Renovate postUpgradeTasks run it
+// first, so the commands after it that read .ci run divbast/ci's code at
+// the pin the pull request moved to. It imports nothing from divbast/ci,
+// so it builds before .ci exists. divbast/ci holds the one source: each
+// repository that runs it keeps a byte-for-byte copy at
+// cmd/divbast-ci-checkout/main.go, which `just go-lint` checks.
 //
 // Usage:
 //

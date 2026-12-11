@@ -1,0 +1,32 @@
+{
+  "generator": "divbast-apt-lock",
+  "stages": {
+    "closure": {
+      "amd64": [
+        {"package": "fonts-noto-cjk=1:20240730+repack1-1+deb13u0+dhi0", "sha256": "57a0f9f893753417dcd7d511051c83b65a07db99e91e9260d6155b00a8b03231"},
+        {"package": "fonts-noto-color-emoji=2.051-0+deb13u1+dhi0", "sha256": "d2a5279d58acf9ce1f09ce16010dafedb2246d46240aae1a523579a9deed9bcd"},
+        {"package": "fonts-noto-core=20201225-2+deb13u0+dhi0", "sha256": "b067316935205ffa27e4695b8225e457bc3f7c8fc8fb6af33390fb1c3715dbd0"},
+        {"package": "fonts-noto-mono=20201225-2+deb13u0+dhi0", "sha256": "d3ac5186330193a9eef681366b8975b1def166630bfd3df5c8c9878dbb9d2e8c"},
+        {"package": "libfontenc1=1:1.1.8-1+deb13u0+dhi1", "sha256": "c66cac8b4da2a64a76b1f1a1141992f2ce153372c7d3dbaee2511e407655d24f"},
+        {"package": "libunwind8=1.8.1-0.1+deb13u0+dhi0", "sha256": "39208de8bc974ebfa4aacbf74d85c05aeef70ae7e5cee6863258a7ac216d3b16"},
+        {"package": "libxfont2=1:2.0.6-1+deb13u1+dhi1", "sha256": "9567ac0fab03069ad7c79e731157be94cf3212ff4aa548e4b13c9cc39bf991e1"},
+        {"package": "x11-xkb-utils=7.7+9+deb13u0+dhi1", "sha256": "fb3325081c4a36236886dd5dcfa3ab1db473c31bbb56878b002aad394be66f7b"},
+        {"package": "xserver-common=2:21.1.16-1.3+deb13u4+dhi2", "sha256": "0b8181b9e33c1a3103c9f1aa3e29a492169d9a3f0c078218ff905226044c3c35"},
+        {"package": "xvfb=2:21.1.16-1.3+deb13u4+dhi2", "sha256": "346aa29d0667b37932a63de33ab915f0d60c40aee2bb93b635ce344ff8fb9ffd"}
+      ],
+      "arm64": [
+        {"package": "fonts-noto-cjk=1:20240730+repack1-1+deb13u0+dhi0", "sha256": "57a0f9f893753417dcd7d511051c83b65a07db99e91e9260d6155b00a8b03231"},
+        {"package": "fonts-noto-color-emoji=2.051-0+deb13u1+dhi0", "sha256": "d2a5279d58acf9ce1f09ce16010dafedb2246d46240aae1a523579a9deed9bcd"},
+        {"package": "fonts-noto-core=20201225-2+deb13u0+dhi0", "sha256": "b067316935205ffa27e4695b8225e457bc3f7c8fc8fb6af33390fb1c3715dbd0"},
+        {"package": "fonts-noto-mono=20201225-2+deb13u0+dhi0", "sha256": "d3ac5186330193a9eef681366b8975b1def166630bfd3df5c8c9878dbb9d2e8c"},
+        {"package": "libfontenc1=1:1.1.8-1+deb13u0+dhi1", "sha256": "9b930d551459f3af3125b7305af5bff259c8374f54957cf705ec0c2a1b892778"},
+        {"package": "libunwind8=1.8.1-0.1+deb13u0+dhi0", "sha256": "dd852b9c87c0d34013b05774bf10ca7fea2d90fb153b9b1433712a4ccf31b202"},
+        {"package": "libxfont2=1:2.0.6-1+deb13u1+dhi1", "sha256": "f84633b9c75944e0a69ef244487971cbbeb699e53a46b3b13f5af61604410013"},
+        {"package": "x11-xkb-utils=7.7+9+deb13u0+dhi1", "sha256": "334519567ec34c850c3bbe6e1fc5941faeb8189f3568ceba346a9b0f9d6eb06a"},
+        {"package": "xserver-common=2:21.1.16-1.3+deb13u4+dhi2", "sha256": "0b8181b9e33c1a3103c9f1aa3e29a492169d9a3f0c078218ff905226044c3c35"},
+        {"package": "xvfb=2:21.1.16-1.3+deb13u4+dhi2", "sha256": "f0104f4741132de82682bb03674957e79b76cf7e6c981f766bf144a7805f81e0"}
+      ],
+      "inputs": "sha256:0ed472f2299d6bbb0817e58b25e0be65aa33cfc2cde0ecd194290849aba0454d"
+    }
+  }
+}
