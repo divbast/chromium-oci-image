@@ -15,7 +15,7 @@
 [index]
 url = "https://dhi.io/deb/debian/main"
 suite = "trixie"
-date = "20261210143156"
+date = "20261212035433"
 
 # Xvfb, for Chromium with a window, xkbcomp's package, and the Noto fonts
 # pages are drawn with, with whatever they need that neither the runtime
