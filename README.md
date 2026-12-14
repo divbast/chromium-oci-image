@@ -872,11 +872,12 @@ the same purpose, at one pinned release of it:
 
 ### Dependency updates
 
-Renovate opens a pull request for each pin that moves: DHI's Playwright
+Renovate opens a pull request for each pin that moves. DHI's Playwright
 image, which brings each new Chromium, and the other DHI images, by tag
-and digest; the Xvfb and font packages in `apt.toml`, and the date of
-DHI's package index, each with `apt.lock.json` worked out again in the
-same pull request; the Go module the launcher uses;
+and digest, move in one pull request with the Xvfb and font packages in
+`apt.toml` and the date of DHI's package index, since the images carry
+packages `apt.toml` pins, and `apt.lock.json` is worked out again in
+that pull request. The others are the Go module the launcher uses;
 divbast/ci, with the seccomp profile written again from its new copy of
 Docker's default profile; and the tools in `mise.toml`. It merges its
 own pull requests once every check passes, while the repository
