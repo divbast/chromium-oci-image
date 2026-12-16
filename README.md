@@ -851,12 +851,13 @@ Three workflows, each a short caller of divbast/ci's reusable workflow of
 the same purpose, at one pinned release of it:
 
 - `build.yml` calls `app-check.yml` on every pull request, merge queue
-  run, daily slot and button run: lint, the image built for amd64 and arm64 once every
-  image it builds from is verified, the acceptance suite against each
-  under Docker and rootless Podman, and the scan. Its `required` job is
-  the one check `main`'s ruleset requires. From the daily slot and the
-  button, on `main`, it then calls `app-publish.yml`, which publishes
-  `ghcr.io/divbast/chromium` when `main` moved since the published image.
+  run, daily slot and button run: lint, the image built for amd64 and
+  arm64 once every image it builds from is verified, the acceptance suite
+  against each under Docker and rootless Podman, and the scan. Its
+  `required` job is the one check `main`'s ruleset requires. From the
+  daily slot and the button, on `main`, it then calls `app-publish.yml`,
+  which publishes `ghcr.io/divbast/chromium` when `main` moved since the
+  published image.
 - `renovate.yml` runs Renovate.
 - `stall.yml` fails, and GitHub emails you, when:
   - a Renovate pull request has been open more than 14 days, red for more
