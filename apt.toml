@@ -15,7 +15,7 @@
 [index]
 url = "https://dhi.io/deb/debian/main"
 suite = "trixie"
-date = "20261210143156"
+date = "20261217085644"
 
 # Xvfb, for Chromium with a window, xkbcomp's package, and the Noto fonts
 # pages are drawn with, with whatever they need that neither the runtime
@@ -29,10 +29,10 @@ date = "20261210143156"
 # relation is allowed, as the stage's apt-get check allows it.
 [[stage]]
 name = "closure"
-image = "dhi.io/golang:1.27.5-debian13-dev@sha256:4f8f4c151b5db4a1500c6bdce24baba3b83a1893876d2388b29834592abd0dea"
+image = "dhi.io/golang:1.27.5-debian13-dev@sha256:6356c7d4a29f73fa8f2c3cf5374398630f215ffe67a544f8f1042db4c092f782"
 kind = "download"
-status_image = "dhi.io/static:20250419-glibc-debian13@sha256:6bb8c68c03c10c1685f2aa349a01fec1d50c566b6feb1431f2dbefdde971f172"
-overlay = { image = "dhi.io/playwright:1.65.2-debian13@sha256:db9db33a3eaf1f51b65a3da7c035592046c4c6814b7db2b46ca328dc362018a2", script = "build/closure.sh", args = ["/overlay", "/runtime/var/lib/dpkg/status.d", "/out", "/lists", "chromium", "chromium-common"] }
+status_image = "dhi.io/static:20250419-glibc-debian13@sha256:e19b3765a2eaa91d1f3635c725f24515b89598a5b9395dc9e72f30fe68e0c937"
+overlay = { image = "dhi.io/playwright:1.66.0-debian13@sha256:4f95672fdf62297efc46c8a816b71b8ae7b7f39f2255b0e410dad0bb5fdf4a02", script = "build/closure.sh", args = ["/overlay", "/runtime/var/lib/dpkg/status.d", "/out", "/lists", "chromium", "chromium-common"] }
 allow_unmet = ["ca-certificates:openssl"]
 packages = [
   "fonts-noto-cjk=1:20240730+repack1-1+deb13u0+dhi0",
