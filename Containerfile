@@ -18,7 +18,7 @@ FROM dhi.io/static:20250419-glibc-debian13@sha256:6cea3220809ef67a9b421b7ccd71a5
 # Debian's sources are deleted first, so apt takes nothing DHI does not
 # build, and a package DHI does not build fails the build rather than
 # coming from Debian.
-FROM dhi.io/golang:1.27.5-debian13-dev@sha256:2ea8dc9f125444ac0670d10041519d299365a6997d61ce39306d3397ee65b60b AS toolchain
+FROM dhi.io/golang:1.27.5-debian13-dev@sha256:2a319072eb913c1dbec68971b4f353f0ce6ed3b8dd7f0d2d68abb520d43adc19 AS toolchain
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 RUN rm /etc/apt/sources.list.d/debian.sources
 
