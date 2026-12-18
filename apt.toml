@@ -29,10 +29,10 @@ date = "20261218000000"
 # relation is allowed, as the stage's apt-get check allows it.
 [[stage]]
 name = "closure"
-image = "dhi.io/golang:1.27.5-debian13-dev@sha256:ce2101c7fba0ea14acfb058fb71429d0116d1b9ea847c5cec7dacc356584685f"
+image = "dhi.io/golang:1.27.5-debian13-dev@sha256:96d806c2db501bfef331362e2e63e046978fe86702beae0024cf0b243eb03bbd"
 kind = "download"
 status_image = "dhi.io/static:20250419-glibc-debian13@sha256:6cea3220809ef67a9b421b7ccd71a57b822364c8430efa4bf0ed037f7d7b5db2"
-overlay = { image = "dhi.io/playwright:1.66.1-debian13@sha256:ceaad637aa998239d219677c2f0ab889dc7254900f980fd9bd50ea7c00dc233d", script = "build/closure.sh", args = ["/overlay", "/runtime/var/lib/dpkg/status.d", "/out", "/lists", "chromium", "chromium-common"] }
+overlay = { image = "dhi.io/playwright:1.66.1-debian13@sha256:2c94a21c1b05113f47dbfd11cc98386a557cdfad9440cf34db278433160c34ca", script = "build/closure.sh", args = ["/overlay", "/runtime/var/lib/dpkg/status.d", "/out", "/lists", "chromium", "chromium-common"] }
 allow_unmet = ["ca-certificates:openssl"]
 packages = [
   "fonts-noto-cjk=1:20240730+repack1-1+deb13u0+dhi0",
