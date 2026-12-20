@@ -30,12 +30,11 @@
       }
     },
     {
-      "description": "The test module follows the root module: after a Go update of the root module, go mod tidy runs, then go run ./cmd/modsync gives test/go.mod the root's version, and test/go.sum the root go.sum's lines, of each module both require, and the pull request commits them with the update. modsync reads the four files and runs go mod edit alone, with no network and no checkout of divbast/ci, which ci's Renovate allows, and runs once for a branch however many updates it holds.",
+      "description": "The test module follows the root module: after a Go update of the root module, which the presets' gomodTidy leaves tidy, go run ./cmd/modsync gives test/go.mod the root's version, and test/go.sum the root go.sum's lines, of each module both require. go -C test mod tidy then adds what the test module needs beyond those lines and drops what it no longer needs, so just lint's go mod tidy -diff passes in both modules. The test module replaces divbast/ci with ../.ci, so go run ./cmd/divbast-ci-checkout puts ci there first. ci's Renovate allows all three, the pull request commits test/go.mod and test/go.sum with the update, and the tasks run once for a branch however many updates it holds.",
       "matchManagers": ["gomod"],
       "matchFileNames": ["go.mod"],
-      "postUpdateOptions": ["gomodTidy"],
       "postUpgradeTasks": {
-        "commands": ["go run ./cmd/modsync"],
+        "commands": ["go run ./cmd/divbast-ci-checkout", "go run ./cmd/modsync", "go -C test mod tidy"],
         "fileFilters": ["test/go.mod", "test/go.sum"],
         "executionMode": "branch",
         "installTools": { "golang": {} }

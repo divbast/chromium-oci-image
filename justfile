@@ -78,7 +78,7 @@ seccomp-check:
 # generator, which import ci through a replace of ../.ci. Renovate's
 # clone has no .ci, so it updates the root module alone, and modsync
 # gives test the root's version and go.sum lines of each module both
-# require. The recipes below are divbast/ci's go-lint, go-test and
+# require, before go mod tidy runs in test. The recipes below are divbast/ci's go-lint, go-test and
 # acceptance, run in both modules, or in test; .ci is named as a path
 # rather than by ci's ci_dir, so the justfile parses before .ci exists.
 
