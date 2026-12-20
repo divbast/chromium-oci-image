@@ -343,9 +343,9 @@ the server's Popen, each other `execl` shape with it, and has
   through `replace github.com/divbast/ci => ../.ci`. Renovate's clone
   has no `.ci`, so Go cannot load the test module there: Renovate reads
   the root module alone, and after each of its Go updates runs
-  `go run ./cmd/modsync`, which needs neither `.ci` nor the network, and
-  commits `test/go.mod` and `test/go.sum` with the update. `just lint`
-  fails when the two are out of step
+  `go run ./cmd/modsync`, then `go -C test mod tidy` with `.ci` checked
+  out first, and commits `test/go.mod` and `test/go.sum` with the
+  update. `just lint` fails when the two are out of step
 - **Go builds with the toolchain mise installs and nothing else**:
   `GOTOOLCHAIN=local`, and `GOFLAGS=-mod=readonly`
 
