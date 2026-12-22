@@ -88,8 +88,10 @@ this project's one record of LLM involvement.
   that moves the pin of divbast/ci rewrites it: its clone has no `.ci`,
   so `go run ./cmd/divbast-ci-checkout`, in the root module, first
   checks divbast/ci out there at the new pin, as `just ci-checkout`
-  does, and the generator, in the test module, runs after it; ci's
-  Renovate allows both commands, and only the profile is committed.
+  does; then `go -C test mod tidy` adds what a new ci needs of the test
+  module, and the generator, in that module, runs after it; ci's
+  Renovate allows all three, and the profile, `test/go.mod` and
+  `test/go.sum` are committed.
   Its test also has divbast/ci's contract check the profile as it
   checks a declared one. Each syscall the profile adds must be one of
   `contract.AllowedSeccompAdditions`. The contract allows five
@@ -345,7 +347,7 @@ the server's Popen, each other `execl` shape with it, and has
   the root module alone, and after each of its Go updates runs
   `go run ./cmd/modsync`, then `go -C test mod tidy` with `.ci` checked
   out first, and commits `test/go.mod` and `test/go.sum` with the
-  update. `just lint` fails when the two are out of step
+  update; a move of ci's pin runs that tidy too. `just lint` fails when the two are out of step
 - **Go builds with the toolchain mise installs and nothing else**:
   `GOTOOLCHAIN=local`, and `GOFLAGS=-mod=readonly`
 
