@@ -12,13 +12,13 @@ FROM dhi.io/playwright:1.66.1-debian13@sha256:864d3ca86e2b8d93ae32eb0ccab55b6aa4
 # and no package manager, its nonroot user 65532, and nothing else but
 # glibc, libgcc, CA certificates and time zones, each listed in
 # /var/lib/dpkg/status.d.
-FROM dhi.io/static:20250419-glibc-debian13@sha256:6cea3220809ef67a9b421b7ccd71a57b822364c8430efa4bf0ed037f7d7b5db2 AS runtime
+FROM dhi.io/static:20250419-glibc-debian13@sha256:d0c4f2aa83bcc606bbad05545c3733ae4f78ce3fada63222df6ccecf08c4fb55 AS runtime
 
 # The tools the build stages below use, from DHI's own repository alone:
 # Debian's sources are deleted first, so apt takes nothing DHI does not
 # build, and a package DHI does not build fails the build rather than
 # coming from Debian.
-FROM dhi.io/golang:1.27.5-debian13-dev@sha256:88aee0651d28008ac582cc9c9bfe7f4e7fec3229195012ee5b5d92d6a80fd127 AS toolchain
+FROM dhi.io/golang:1.27.5-debian13-dev@sha256:cba9aa490f8c2782d345dce21890facaf7b3b172058a13f504235a93643dd1bb AS toolchain
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 RUN rm /etc/apt/sources.list.d/debian.sources
 

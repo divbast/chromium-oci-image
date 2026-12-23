@@ -29,9 +29,9 @@ date = "20261223000000"
 # relation is allowed, as the stage's apt-get check allows it.
 [[stage]]
 name = "closure"
-image = "dhi.io/golang:1.27.5-debian13-dev@sha256:88aee0651d28008ac582cc9c9bfe7f4e7fec3229195012ee5b5d92d6a80fd127"
+image = "dhi.io/golang:1.27.5-debian13-dev@sha256:cba9aa490f8c2782d345dce21890facaf7b3b172058a13f504235a93643dd1bb"
 kind = "download"
-status_image = "dhi.io/static:20250419-glibc-debian13@sha256:6cea3220809ef67a9b421b7ccd71a57b822364c8430efa4bf0ed037f7d7b5db2"
+status_image = "dhi.io/static:20250419-glibc-debian13@sha256:d0c4f2aa83bcc606bbad05545c3733ae4f78ce3fada63222df6ccecf08c4fb55"
 overlay = { image = "dhi.io/playwright:1.66.1-debian13@sha256:864d3ca86e2b8d93ae32eb0ccab55b6aa486e37b3ba030bfa7458724cf36949b", script = "build/closure.sh", args = ["/overlay", "/runtime/var/lib/dpkg/status.d", "/out", "/lists", "chromium", "chromium-common"] }
 allow_unmet = ["ca-certificates:openssl"]
 packages = [
