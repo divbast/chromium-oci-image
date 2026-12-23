@@ -16,7 +16,7 @@
         {"package": "libice6=2:1.1.1-1+deb13u0+dhi0", "sha256": "0cff9609f7cc4718e683805b35998112411cf0343261a988b8bd4b56bec62c97"},
         {"package": "libsm6=2:1.2.6-1+deb13u0+dhi0", "sha256": "c369c4370e861bfbb88c9ac8e867d64cf28f3b216ce2592c66155d159ee6415f"},
         {"package": "libunwind8=1.8.1-0.1+deb13u0+dhi0", "sha256": "39208de8bc974ebfa4aacbf74d85c05aeef70ae7e5cee6863258a7ac216d3b16"},
-        {"package": "libuuid1=2.41.5-0+deb13u1+dhi4", "sha256": "bb557c664a7c6200bd87cc7f329528e73628ccf72ff3793f73703697638a263b"},
+        {"package": "libuuid1=2.41.5-0+deb13u1+dhi5", "sha256": "c361b266f5c26f74a4d716110922286cbf57793004c96d6931aedfbb6ff15a56"},
         {"package": "libxaw7=2:1.0.16-1+deb13u0+dhi0", "sha256": "99cb1eb37a6d62cc41bc0aaa0a48cf8f24bbc32c4abfea5ba8f604bfd4e3df4d"},
         {"package": "libxcb-glx0=1.17.0-2+deb13u0+dhi3", "sha256": "f1524a94ac1fc48fb6896a7cfce33630e5324c30cbd3618fbbcf9cf5afaa2359"},
         {"package": "libxfont2=1:2.0.6-1+deb13u1+dhi2", "sha256": "4f1d2f421be3fdfa1ae5051c62ceb3dc1d5156de13fe3efcfa23983d604128b8"},
@@ -46,7 +46,7 @@
         {"package": "libice6=2:1.1.1-1+deb13u0+dhi0", "sha256": "de0a935a32f25738e85f3e220b4e8e20b662f865a19976f7798db8f100186fdf"},
         {"package": "libsm6=2:1.2.6-1+deb13u0+dhi0", "sha256": "1bfa7c2b9df883c66dc855ab4a7461a022432af3e8b83f1f564fb53066a113a4"},
         {"package": "libunwind8=1.8.1-0.1+deb13u0+dhi0", "sha256": "dd852b9c87c0d34013b05774bf10ca7fea2d90fb153b9b1433712a4ccf31b202"},
-        {"package": "libuuid1=2.41.5-0+deb13u1+dhi4", "sha256": "af70c9f6ffd759250383666839b88dd9cb01f495a327490fb2dea2bed3e16576"},
+        {"package": "libuuid1=2.41.5-0+deb13u1+dhi5", "sha256": "5eee4bc2bb10890824f7ad299c57afa550f9f89cfec622dbca4a5bbb5a1e9b06"},
         {"package": "libxaw7=2:1.0.16-1+deb13u0+dhi0", "sha256": "7514550fb476b6515c22331ae381df8719cbe1b64cf41c868fe3a150a719987c"},
         {"package": "libxcb-glx0=1.17.0-2+deb13u0+dhi3", "sha256": "a1aec2f26d4f54b86a587e42b0de08178a2ef85aa07616fe97391da0df733596"},
         {"package": "libxfont2=1:2.0.6-1+deb13u1+dhi2", "sha256": "bf9c75016661aa56e604f1cf4cfcbbbc6d80155281c70ff34fd08780ea067b73"},
@@ -62,7 +62,7 @@
         {"package": "xserver-common=2:21.1.16-1.3+deb13u4+dhi2", "sha256": "0b8181b9e33c1a3103c9f1aa3e29a492169d9a3f0c078218ff905226044c3c35"},
         {"package": "xvfb=2:21.1.16-1.3+deb13u4+dhi2", "sha256": "f0104f4741132de82682bb03674957e79b76cf7e6c981f766bf144a7805f81e0"}
       ],
-      "inputs": "sha256:4bd41b6e1c1f1050f12cc7d3b45c51af0ac3a07270ae9b1f214a98d2b54484cc"
+      "inputs": "sha256:3e613ab566f7ae2b880b3ca106c503e9024ddc213ad4458ce2e2c457c4518e18"
     }
   }
 }
