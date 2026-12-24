@@ -6,7 +6,7 @@
 # the closure stage reads its package lists and copies Chromium's
 # packages out of it. CI verifies every image's signature by Docker
 # before anything is built.
-FROM dhi.io/playwright:1.66.1-debian13@sha256:864d3ca86e2b8d93ae32eb0ccab55b6aa486e37b3ba030bfa7458724cf36949b AS playwright
+FROM dhi.io/playwright:1.66.1-debian13@sha256:b93e427f140710ee63f79725d5a5cd9c538dd19a80bcba27892a4dba14130f45 AS playwright
 
 # The runtime: DHI's static image with glibc, on Debian 13, with no shell
 # and no package manager, its nonroot user 65532, and nothing else but
