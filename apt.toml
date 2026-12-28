@@ -32,7 +32,7 @@ name = "closure"
 image = "dhi.io/golang:1.27.5-debian13-dev@sha256:066653abb779d33fe2910e0e9694c1c55b0964dc4538d075dfe31c6c73f25b9b"
 kind = "download"
 status_image = "dhi.io/static:20250419-glibc-debian13@sha256:d0c4f2aa83bcc606bbad05545c3733ae4f78ce3fada63222df6ccecf08c4fb55"
-overlay = { image = "dhi.io/playwright:1.66.1-debian13@sha256:d5c056bc3f14618e621af95e12c9199c6e87fafdcb544d17a7c6a444a7600d8f", script = "build/closure.sh", args = ["/overlay", "/runtime/var/lib/dpkg/status.d", "/out", "/lists", "chromium", "chromium-common"] }
+overlay = { image = "dhi.io/playwright:1.66.1-debian13@sha256:6204b7df330a135c4de21efe50f23fbcdb86ca6a893e7c2abadcf39e4af36681", script = "build/closure.sh", args = ["/overlay", "/runtime/var/lib/dpkg/status.d", "/out", "/lists", "chromium", "chromium-common"] }
 allow_unmet = ["ca-certificates:openssl"]
 packages = [
   "fonts-noto-cjk=1:20240730+repack1-1+deb13u0+dhi0",
