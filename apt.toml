@@ -15,7 +15,7 @@
 [index]
 url = "https://dhi.io/deb/debian/main"
 suite = "trixie"
-date = "20261228000000"
+date = "20261229000000"
 
 # Xvfb, for Chromium with a window, xkbcomp's package, and the Noto fonts
 # pages are drawn with, with whatever they need that neither the runtime
@@ -29,7 +29,7 @@ date = "20261228000000"
 # relation is allowed, as the stage's apt-get check allows it.
 [[stage]]
 name = "closure"
-image = "dhi.io/golang:1.27.5-debian13-dev@sha256:066653abb779d33fe2910e0e9694c1c55b0964dc4538d075dfe31c6c73f25b9b"
+image = "dhi.io/golang:1.27.5-debian13-dev@sha256:749cdb355631e632ae7b5eb1fb884a61351a6eec43528bfd742858c9cda1535d"
 kind = "download"
 status_image = "dhi.io/static:20250419-glibc-debian13@sha256:d0c4f2aa83bcc606bbad05545c3733ae4f78ce3fada63222df6ccecf08c4fb55"
 overlay = { image = "dhi.io/playwright:1.66.1-debian13@sha256:6204b7df330a135c4de21efe50f23fbcdb86ca6a893e7c2abadcf39e4af36681", script = "build/closure.sh", args = ["/overlay", "/runtime/var/lib/dpkg/status.d", "/out", "/lists", "chromium", "chromium-common"] }
