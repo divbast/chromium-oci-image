@@ -6,7 +6,7 @@
 # the closure stage reads its package lists and copies Chromium's
 # packages out of it. CI verifies every image's signature by Docker
 # before anything is built.
-FROM dhi.io/playwright:1.66.1-debian13@sha256:6204b7df330a135c4de21efe50f23fbcdb86ca6a893e7c2abadcf39e4af36681 AS playwright
+FROM dhi.io/playwright:1.66.1-debian13@sha256:cdb38ce0214e11ee698ab51b3d922194ef49254552fd5f98ff8309cc01dd31ad AS playwright
 
 # The runtime: DHI's static image with glibc, on Debian 13, with no shell
 # and no package manager, its nonroot user 65532, and nothing else but
@@ -18,7 +18,7 @@ FROM dhi.io/static:20250419-glibc-debian13@sha256:d0c4f2aa83bcc606bbad05545c3733
 # Debian's sources are deleted first, so apt takes nothing DHI does not
 # build, and a package DHI does not build fails the build rather than
 # coming from Debian.
-FROM dhi.io/golang:1.27.5-debian13-dev@sha256:749cdb355631e632ae7b5eb1fb884a61351a6eec43528bfd742858c9cda1535d AS toolchain
+FROM dhi.io/golang:1.27.5-debian13-dev@sha256:6d6c36cd73b3d39f751174fc4bb75884085d6c69ab8d2f07be4ec571baa4c3eb AS toolchain
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 RUN rm /etc/apt/sources.list.d/debian.sources
 
