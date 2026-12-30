@@ -889,8 +889,9 @@ request that fails in the queue is marked red until its next commit:
 
     gh variable set CHROMIUM_AUTOMERGE --body disabled
 
-A new major of divbast/ci and a raise of `go.mod`'s `go` line wait for
-approval on the Dependency Dashboard first.
+A new major of divbast/ci and a raise of `go.mod`'s `go` line, other than
+one a new divbast/ci brings with it, wait for approval on the Dependency
+Dashboard first.
 
 ### Renovate times
 

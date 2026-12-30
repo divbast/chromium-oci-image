@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: BSD-2-Clause
 // SPDX-FileCopyrightText: 2026 Aryan Ameri <github@aryan.ameri.coffee>
 
-// The acceptance suite, its probe and the seccomp profile's generator: the
-// code that imports divbast/ci, in a module of its own, so that the root
-// module, the launcher's, needs no checkout of ci to build or update.
+// The acceptance suite, its probe and the seccomp profile's generator,
+// which import divbast/ci's harness and contract suite, in a module of its
+// own, so that the root module, the launcher's, takes only the package
+// supervise from divbast/ci.
 module github.com/divbast/chromium-oci-image/test
 
 go 1.27.4

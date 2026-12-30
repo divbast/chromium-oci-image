@@ -29,7 +29,7 @@ import (
 	"github.com/divbast/chromium-oci-image/internal/relay"
 	"github.com/divbast/chromium-oci-image/internal/settings"
 	"github.com/divbast/chromium-oci-image/internal/status"
-	"github.com/divbast/chromium-oci-image/internal/supervise"
+	"github.com/divbast/ci/supervise"
 )
 
 // waitFor bounds every wait here, so a test that goes wrong fails rather

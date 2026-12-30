@@ -88,10 +88,11 @@ this project's one record of LLM involvement.
   that moves the pin of divbast/ci rewrites it: its clone has no `.ci`,
   so `go run ./cmd/divbast-ci-checkout`, in the root module, first
   checks divbast/ci out there at the new pin, as `just ci-checkout`
-  does; then `go -C test mod tidy` adds what a new ci needs of the test
-  module, and the generator, in that module, runs after it; ci's
-  Renovate allows all three, and the profile, `test/go.mod` and
-  `test/go.sum` are committed.
+  does; then `go mod tidy` brings the root module, which imports ci's
+  `supervise`, up to a new ci, `go -C test mod tidy` adds what a new ci
+  needs of the test module, and the generator, in that module, runs after
+  it; ci's Renovate allows all of these, and the profile, `go.mod`,
+  `go.sum`, `test/go.mod` and `test/go.sum` are committed.
   Its test also has divbast/ci's contract check the profile as it
   checks a declared one. Each syscall the profile adds must be one of
   `contract.AllowedSeccompAdditions`. The contract allows five
@@ -263,8 +264,9 @@ Docker's signature on each before anything is built:
   passed by, and holds `chromium --version` to the
   `chromium` package's version. The image takes the tree from here alone
 - **`launcher`** builds `divbast-chromium`, static, from `cmd/` and
-  `internal/`, with `chromium-seccomp.json` built in (`seccomp.go`), so
-  `seccomp-profile` prints the profile with no file
+  `internal/` and divbast/ci's `supervise`, with `chromium-seccomp.json`
+  built in (`seccomp.go`), so `seccomp-profile` prints the profile with no
+  file
 - **the final stage** is the runtime with that tree and the launcher, as
   uid 65532: `ENTRYPOINT ["/usr/local/bin/divbast-chromium","serve"]`,
   port 3000, and a `HEALTHCHECK` of `divbast-chromium health`, which asks
@@ -291,7 +293,8 @@ the server's Popen, each other `execl` shape with it, and has
 - **divbast/ci**, checked out by `just setup` into `.ci/` at the one commit
   every workflow pins: the reusable workflows, the recipes the justfile
   imports, the Go tools in `.ci/bin/` (`divbast-verify-images`,
-  `divbast-scan`, `divbast-testcount` and the rest), the acceptance
+  `divbast-scan`, `divbast-testcount` and the rest), the `supervise`
+  package the launcher starts and reaps its processes with, the acceptance
   `harness` and the `contract` suite, the pinned copy of Docker's default
   seccomp profile, and `go/golangci.yml`. A change to ci reaches this
   repository only through the Renovate pull request that moves every pin
@@ -339,15 +342,24 @@ the server's Popen, each other `execl` shape with it, and has
   `GITHUB_TOKEN` and nothing else, as divbast/ci's README says; CI passes
   its own
 - **Two Go modules.** The root module is the launcher's (`cmd/`,
-  `internal/`, `build/`'s tests) and requires nothing from divbast/ci.
-  `test/` is a module of its own, the acceptance suite, its probe and
+  `internal/`, `build/`'s tests). It imports **one package of
+  divbast/ci's, `supervise`**, which starts and reaps PID 1's children,
+  and replaces divbast/ci with `./.ci`; the Containerfile copies ci's
+  `go.mod` and `supervise/` there, and nothing else of ci, so any other
+  package of ci's fails the build. `cmd/divbast-ci-checkout` **never
+  imports divbast/ci**: Renovate, whose clone has no `.ci`, runs it to get
+  one. `test/` is a module of its own, the acceptance suite, its probe and
   the profile's generator, which imports ci's `harness` and `contract`
-  through `replace github.com/divbast/ci => ../.ci`. Renovate's clone
-  has no `.ci`, so Go cannot load the test module there: Renovate reads
-  the root module alone, and after each of its Go updates runs
-  `go run ./cmd/modsync`, then `go -C test mod tidy` with `.ci` checked
-  out first, and commits `test/go.mod` and `test/go.sum` with the
-  update; a move of ci's pin runs that tidy too. `just lint` fails when the two are out of step
+  through `replace github.com/divbast/ci => ../.ci`. All other code that
+  imports divbast/ci goes under `test/`. Renovate's clone has no `.ci`, so
+  Go cannot load the test module there: Renovate reads the root module
+  alone, and after each of its Go updates but a major, which a person
+  makes, runs `go run ./cmd/divbast-ci-checkout`, `go mod tidy`,
+  `go run ./cmd/modsync` and `go -C test mod tidy`, and commits both
+  modules' `go.mod` and `go.sum` with the update. It skips its own update
+  of `go.sum`, which would run before `.ci` is there. A move of ci's pin
+  runs both tidies too. `just lint` fails when the two modules are out of
+  step
 - **Go builds with the toolchain mise installs and nothing else**:
   `GOTOOLCHAIN=local`, and `GOFLAGS=-mod=readonly`
 

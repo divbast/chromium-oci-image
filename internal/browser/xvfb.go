@@ -16,7 +16,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/divbast/chromium-oci-image/internal/supervise"
+	"github.com/divbast/ci/supervise"
 )
 
 // Xvfb's screen when the connection and the settings give no window

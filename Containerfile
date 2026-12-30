@@ -224,13 +224,20 @@ RUN cp -a /out/. /check/; \
 
 # divbast-chromium, the image's PID 1, from this repository's Go code,
 # static, with the seccomp profile built into it, so that its
-# seccomp-profile command needs no file. The root module is the
-# launcher's alone, and requires nothing from divbast/ci: the code that
-# does is the test module's, which the build never reads. Its one module
-# from outside, coder/websocket, is fetched by go.sum's hash.
+# seccomp-profile command needs no file. The root module takes one
+# package from divbast/ci, supervise, which starts and reaps PID 1's
+# children: go.mod replaces divbast/ci with .ci, so the build needs ci's
+# go.mod and that package there, and nothing else of ci. The acceptance
+# suite is the test module's, which the build never reads. The one module
+# fetched from outside, coder/websocket, is fetched by go.sum's hash.
 FROM toolchain AS launcher
 WORKDIR /src
 COPY go.mod go.sum seccomp.go chromium-seccomp.json ./
+# divbast-ci is the named build context ci's builds pass, which hadolint cannot know
+# hadolint ignore=DL3022
+COPY --from=divbast-ci go.mod .ci/go.mod
+# hadolint ignore=DL3022
+COPY --from=divbast-ci supervise/ .ci/supervise/
 COPY cmd/divbast-chromium/ cmd/divbast-chromium/
 COPY internal/ internal/
 RUN CGO_ENABLED=0 GOFLAGS=-mod=readonly GOTOOLCHAIN=local \

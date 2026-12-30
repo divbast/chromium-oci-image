@@ -22,7 +22,7 @@ import (
 	"github.com/divbast/chromium-oci-image/internal/pool"
 	"github.com/divbast/chromium-oci-image/internal/settings"
 	"github.com/divbast/chromium-oci-image/internal/status"
-	"github.com/divbast/chromium-oci-image/internal/supervise"
+	"github.com/divbast/ci/supervise"
 )
 
 // stopWithin bounds a stop: closing every connection and stopping every
