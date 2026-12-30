@@ -21,7 +21,7 @@ import (
 
 	"github.com/divbast/chromium-oci-image/internal/options"
 	"github.com/divbast/chromium-oci-image/internal/settings"
-	"github.com/divbast/chromium-oci-image/internal/supervise"
+	"github.com/divbast/ci/supervise"
 )
 
 // Chromium is Debian's Chromium binary, as the image ships it.

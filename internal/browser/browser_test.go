@@ -21,7 +21,7 @@ import (
 	"github.com/divbast/chromium-oci-image/internal/options"
 	"github.com/divbast/chromium-oci-image/internal/pool"
 	"github.com/divbast/chromium-oci-image/internal/settings"
-	"github.com/divbast/chromium-oci-image/internal/supervise"
+	"github.com/divbast/ci/supervise"
 )
 
 // waitFor bounds, in real time, every wait in these tests, so a test that

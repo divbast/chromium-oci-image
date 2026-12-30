@@ -1,7 +1,7 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["github>divbast/renovate-config", "github>divbast/renovate-config:app"],
-  "description": "ignorePaths replaces the presets' list, since Renovate does not merge the option, so it is that list with test/ added. test/go.mod replaces github.com/divbast/ci with ../.ci, the checkout just setup makes. Renovate's clone has no .ci, so Go cannot load the module there and Renovate leaves it alone. It follows the root module instead: after each Go update of the root module, go run ./cmd/modsync gives it the root's version and go.sum lines of each module both require, as the rule below says.",
+  "description": "ignorePaths replaces the presets' list, since Renovate does not merge the option, so it is that list with test/ added. test/go.mod replaces github.com/divbast/ci with ../.ci, the checkout just setup makes. Renovate's clone has no .ci, so Go cannot load the module there and Renovate leaves it alone. It follows the root module instead: after each Go update of the root module but a major, go run ./cmd/modsync gives it the root's version and go.sum lines of each module both require, as the rule below says.",
   "ignorePaths": ["**/node_modules/**", "**/bower_components/**", "**/vendor/**", "**/examples/**", "**/__tests__/**", "**/__fixtures__/**", "**/.mise/locks/**", "**/.config/mise/locks/**", "test/**"],
   "packageRules": [
     {
@@ -19,27 +19,33 @@
       "maxMajorIncrement": 0
     },
     {
-      "description": "chromium-seccomp.json is Docker's default seccomp profile as divbast/ci pins it, with the syscalls Chromium's sandbox needs added, so it moves with the pin of divbast/ci, in the same pull request. Renovate's clone has no .ci, which the profile is written from, so go run ./cmd/divbast-ci-checkout first checks divbast/ci out into .ci at the commit the moved workflows call, as just ci-checkout does, then go -C test run ./cmd/divbast-seccomp-profile, the generator, which lives in the test module since it imports ci's contract, writes the profile from it. The test module builds on ci's harness from .ci, so a new release of ci can need modules of its own there, or newer ones: go -C test mod tidy, before the generator, which would fail without them, adds them to test/go.mod and test/go.sum. ci's Renovate allows all three. The profile, test/go.mod and test/go.sum are committed: .ci is ignored by git. A new copy of Docker's profile in ci then changes the profile here, and the acceptance suite runs Chromium under it before the pull request merges.",
+      "description": "chromium-seccomp.json is Docker's default seccomp profile as divbast/ci pins it, with the syscalls Chromium's sandbox needs added, so it moves with the pin of divbast/ci, in the same pull request. Renovate's clone has no .ci, which the profile is written from, so go run ./cmd/divbast-ci-checkout first checks divbast/ci out into .ci at the commit the moved workflows call, as just ci-checkout does, then go -C test run ./cmd/divbast-seccomp-profile, the generator, which lives in the test module since it imports ci's contract, writes the profile from it. The test module builds on ci's harness from .ci, so a new release of ci can need modules of its own there, or newer ones: go -C test mod tidy, before the generator, which would fail without them, adds them to test/go.mod and test/go.sum. The root module imports ci's package supervise from .ci too, and its go line can be no older than ci's: go mod tidy, right after the checkout, writes that to go.mod and go.sum. ci's Renovate allows all of these. The profile, go.mod, go.sum, test/go.mod and test/go.sum are committed: .ci is ignored by git. A new copy of Docker's profile in ci then changes the profile here, and the acceptance suite runs Chromium under it before the pull request merges.",
       "matchManagers": ["github-actions"],
       "matchPackageNames": ["divbast/ci"],
       "postUpgradeTasks": {
-        "commands": ["go run ./cmd/divbast-ci-checkout", "go -C test mod tidy",
+        "commands": ["go run ./cmd/divbast-ci-checkout", "go mod tidy", "go -C test mod tidy",
           "go -C test run ./cmd/divbast-seccomp-profile"],
-        "fileFilters": ["chromium-seccomp.json", "test/go.mod", "test/go.sum"],
+        "fileFilters": ["chromium-seccomp.json", "go.mod", "go.sum", "test/go.mod", "test/go.sum"],
         "executionMode": "branch",
         "installTools": { "golang": {} }
       }
     },
     {
-      "description": "The test module follows the root module: after a Go update of the root module, which the presets' gomodTidy leaves tidy, go run ./cmd/modsync gives test/go.mod the root's version, and test/go.sum the root go.sum's lines, of each module both require. go -C test mod tidy then adds what the test module needs beyond those lines and drops what it no longer needs, so just lint's go mod tidy -diff passes in both modules. The test module replaces divbast/ci with ../.ci, so go run ./cmd/divbast-ci-checkout puts ci there first. ci's Renovate allows all three, the pull request commits test/go.mod and test/go.sum with the update, and the tasks run once for a branch however many updates it holds.",
+      "description": "The root module imports divbast/ci's package supervise from .ci, which Renovate's clone lacks, and the test module follows the root module. So after a Go update of the root module, go run ./cmd/divbast-ci-checkout puts divbast/ci at its pinned commit into .ci, and go mod tidy leaves go.mod and go.sum as just go-lint wants them. Then go run ./cmd/modsync gives test/go.mod the root's version, and test/go.sum the root go.sum's lines, of each module both require, and go -C test mod tidy adds what the test module needs beyond those lines and drops what it no longer needs, so just lint's go mod tidy -diff passes in both modules. ci's Renovate allows all of these, the pull request commits the four files with the update, and the tasks run once for a branch however many updates it holds. A major is left out: the code still imports the old major's path, so go mod tidy would undo the update, and a person makes it.",
       "matchManagers": ["gomod"],
       "matchFileNames": ["go.mod"],
+      "matchUpdateTypes": ["minor", "patch", "digest", "pin", "pinDigest"],
       "postUpgradeTasks": {
-        "commands": ["go run ./cmd/divbast-ci-checkout", "go run ./cmd/modsync", "go -C test mod tidy"],
-        "fileFilters": ["test/go.mod", "test/go.sum"],
+        "commands": ["go run ./cmd/divbast-ci-checkout", "go mod tidy", "go run ./cmd/modsync", "go -C test mod tidy"],
+        "fileFilters": ["go.mod", "go.sum", "test/go.mod", "test/go.sum"],
         "executionMode": "branch",
         "installTools": { "golang": {} }
       }
+    },
+    {
+      "description": "Renovate updates go.sum itself, with go get and go mod tidy, before any postUpgradeTasks, so before .ci is checked out, and with divbast/ci replaced by ./.ci those fail. So it skips them, and the rule above tidies after the checkout instead. Renovate skips them only when every update in the branch says so, and the shared preset puts Go modules and mise's tools in one branch, so the rule covers both managers.",
+      "matchManagers": ["gomod", "mise"],
+      "skipArtifactsUpdate": true
     }
   ]
 }

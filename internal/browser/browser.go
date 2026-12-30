@@ -26,7 +26,7 @@ import (
 
 	"github.com/divbast/chromium-oci-image/internal/options"
 	"github.com/divbast/chromium-oci-image/internal/settings"
-	"github.com/divbast/chromium-oci-image/internal/supervise"
+	"github.com/divbast/ci/supervise"
 )
 
 // StopGrace is how long Chromium has to end after SIGTERM before Stop
