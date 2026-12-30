@@ -46,6 +46,7 @@ func TestLoadAll(t *testing.T) {
 		"SCREEN_WIDTH":                    "1920",
 		"SCREEN_HEIGHT":                   "1080",
 		"CHROME_HEADFUL":                  "1",
+		"CHROME_HIDE_WEBDRIVER":           "true",
 		"ALLOW_IANA_RESTRICTED_ADDRESSES": "on",
 	}))
 	if err != nil {
@@ -53,7 +54,7 @@ func TestLoadAll(t *testing.T) {
 	}
 	want := Settings{
 		Token: goodToken, MaxBrowsers: 3, StartTimeout: 7 * time.Second, QueueTimeout: 9 * time.Second,
-		DropExcess: true, ScreenW: 1920, ScreenH: 1080, Headful: true, AllowRestricted: true,
+		DropExcess: true, ScreenW: 1920, ScreenH: 1080, Headful: true, HideWebdriver: true, AllowRestricted: true,
 	}
 	if got != want {
 		t.Errorf("Load() = %+v, want %+v", got, want)
@@ -167,7 +168,8 @@ func TestLoadBad(t *testing.T) {
 
 // TestBoolSpellings is the spellings Python's strtobool takes, which
 // sockpuppetbrowser reads DROP_EXCESS_CONNECTIONS with; CHROME_HEADFUL
-// takes only true and 1, and reads anything else as false.
+// and CHROME_HIDE_WEBDRIVER take only true and 1, and read anything else
+// as false.
 func TestBoolSpellings(t *testing.T) {
 	t.Parallel()
 	for v, want := range map[string]bool{"y": true, "YES": true, "t": true, "true": true, "On": true, "1": true, "n": false, "no": false, "f": false, "False": false, "off": false, "0": false, "": false} {
@@ -180,6 +182,10 @@ func TestBoolSpellings(t *testing.T) {
 		got, err := Load(envOf(map[string]string{"CHROMIUM_TOKEN": goodToken, "CHROME_HEADFUL": v}))
 		if err != nil || got.Headful != want {
 			t.Errorf("CHROME_HEADFUL=%q: %v, %v; want %v", v, got.Headful, err, want)
+		}
+		got, err = Load(envOf(map[string]string{"CHROMIUM_TOKEN": goodToken, "CHROME_HIDE_WEBDRIVER": v}))
+		if err != nil || got.HideWebdriver != want {
+			t.Errorf("CHROME_HIDE_WEBDRIVER=%q: %v, %v; want %v", v, got.HideWebdriver, err, want)
 		}
 	}
 }

@@ -37,11 +37,20 @@ func TestPlaywrightStyleSession(t *testing.T) {
 
 // TestPyppeteerStyleSession is the same as pyppeteer's connect does it:
 // no extension offered, and the page opened in the default context.
+// By default the page reads navigator.webdriver as true.
 func TestPyppeteerStyleSession(t *testing.T) {
 	t.Parallel()
 	l := launch(t, launchSpec{fixture: true})
 	l.session(t, "pyppeteer", "-", "deflate:no", "page", "headless",
-		"goto:"+l.fixtureURL("/"), "title:"+fixtureTitle, "shot")
+		"goto:"+l.fixtureURL("/"), "title:"+fixtureTitle, "shot", "webdriver:true")
+}
+
+// TestHideWebdriver: with CHROME_HIDE_WEBDRIVER=true, a page reads
+// navigator.webdriver as false.
+func TestHideWebdriver(t *testing.T) {
+	t.Parallel()
+	l := launch(t, launchSpec{fixture: true, env: map[string]string{"CHROME_HIDE_WEBDRIVER": "true"}})
+	l.session(t, "pyppeteer", "-", "page", "goto:"+l.fixtureURL("/"), "webdriver:false")
 }
 
 // TestEveryRendererSandboxed opens pages in two browser contexts, which

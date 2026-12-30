@@ -82,7 +82,7 @@ func (l *launcher) checkSandbox(ctx context.Context, s settings.Settings, proxyA
 		"XDG_CONFIG_HOME=" + filepath.Join(home, ".config"),
 		"XDG_CACHE_HOME=" + filepath.Join(home, ".cache"),
 	}
-	args := append(argv(l.bin, options.Options{}, profile, proxyAddr),
+	args := append(argv(l.bin, options.Options{}, s, profile, proxyAddr),
 		"--enable-logging=stderr", "--v=1", "--dump-dom", sandboxPage)
 	r, w, err := os.Pipe()
 	if err != nil {

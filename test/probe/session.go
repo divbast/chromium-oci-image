@@ -59,6 +59,7 @@ const (
 //	                    refused with a CDP error
 //	goto:URL            navigate the page to URL, and wait for it to load
 //	title:T             the page's title is T
+//	webdriver:B         navigator.webdriver is B, true or false
 //	shot                a full-page screenshot is a PNG the page's height
 //	private:N|more      the private listener took N requests, or more
 //	                    than at the step before
@@ -145,7 +146,7 @@ type sessionRun struct {
 func (s *sessionRun) run(ctx context.Context, name, value string) bool {
 	out := s.out
 	switch name {
-	case "goto", "title", "titled", "shot", "crash", "hold", "login", "blocked", "notblocked", "pdf":
+	case "goto", "title", "webdriver", "titled", "shot", "crash", "hold", "login", "blocked", "notblocked", "pdf":
 		if s.p == nil {
 			out.Record(false, "step "+name, "an open page", "no page: open one first")
 			return false
@@ -186,6 +187,9 @@ func (s *sessionRun) run(ctx context.Context, name, value string) bool {
 	case "title":
 		got, err := s.p.EvalString(ctx, "document.title")
 		out.Record(err == nil && got == value, "the page's title", value, fmt.Sprintf("%q, %v", got, err))
+	case "webdriver":
+		got, err := s.p.Eval(ctx, "navigator.webdriver")
+		out.Record(err == nil && string(got) == value, "navigator.webdriver", value, fmt.Sprintf("%s, %v", got, err))
 	case "shot":
 		data, height, err := s.p.Screenshot(ctx)
 		if err != nil {
