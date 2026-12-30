@@ -7,7 +7,7 @@
 // The test module imports divbast/ci through a replace of ../.ci, the
 // checkout just setup makes. Renovate's clone has no .ci, so Renovate
 // leaves it alone and runs this after each Go update of the root
-// module instead. It reads and writes the four files alone, and runs go
+// module but a major instead. It reads and writes the four files alone, and runs go
 // mod edit, which reads one go.mod and needs neither .ci nor the
 // network.
 //
