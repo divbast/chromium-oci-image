@@ -136,7 +136,7 @@ func (l *launcher) start(ctx context.Context, o options.Options, s settings.Sett
 	// acceptance suite checks every renderer's sandbox in /proc instead
 	// The first page is blank, rather than the search engine's start
 	// page, which Chromium would load
-	b.proc, err = supervise.Start(append(argv(l.bin, o, profile, proxyAddr), "about:blank"), env, os.Stderr, os.Stderr)
+	b.proc, err = supervise.Start(append(argv(l.bin, o, s, profile, proxyAddr), "about:blank"), env, os.Stderr, os.Stderr)
 	if err != nil {
 		b.Stop()
 		return nil, fmt.Errorf("browser: Chromium could not be started: %w", err)
@@ -152,7 +152,7 @@ func (l *launcher) start(ctx context.Context, o options.Options, s settings.Sett
 
 // argv is Chromium's command line. None of the flags a connection may
 // choose can add another: each value is one argument, after its own flag.
-func argv(bin string, o options.Options, profile, proxyAddr string) []string {
+func argv(bin string, o options.Options, s settings.Settings, profile, proxyAddr string) []string {
 	a := []string{
 		bin,
 		"--disable-gpu",
@@ -205,6 +205,12 @@ func argv(bin string, o options.Options, profile, proxyAddr string) []string {
 		// Chromium sends loopback's traffic past its proxy unless told
 		// not to: this sends it to the egress filter too, which refuses it
 		"--proxy-bypass-list=<-loopback>",
+	}
+	// Makes pages read navigator.webdriver as false. The feature behind it
+	// is otherwise on: --headless and --remote-debugging-port=0 each turn
+	// it on
+	if s.HideWebdriver {
+		a = append(a, "--disable-blink-features=AutomationControlled")
 	}
 	if !o.Headful {
 		a = slices.Insert(a, 1, "--headless")

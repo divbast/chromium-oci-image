@@ -204,7 +204,9 @@ func TestArgvHeadless(t *testing.T) {
 	t.Parallel()
 	dir := fake(t, "port")
 	o := options.Options{WindowW: 1280, WindowH: 720, UserAgent: "Mozilla/5.0 (X11) Test", Lang: "de-DE"}
-	b, err := launch(t, t.Context(), dir, StopGrace, o, testSettings())
+	s := testSettings()
+	s.HideWebdriver = true
+	b, err := launch(t, t.Context(), dir, StopGrace, o, s)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -242,6 +244,7 @@ func TestArgvHeadless(t *testing.T) {
 		"--user-data-dir=" + p,
 		"--proxy-server=http://" + proxyAddr,
 		"--proxy-bypass-list=<-loopback>",
+		"--disable-blink-features=AutomationControlled",
 		"--window-size=1280,720",
 		"--user-agent=Mozilla/5.0 (X11) Test",
 		"--lang=de-DE",
@@ -271,7 +274,8 @@ func TestArgvHeadless(t *testing.T) {
 }
 
 // TestArgvWithoutOptions: a connection that chooses nothing gets no
-// window size, user agent or language flag.
+// window size, user agent or language flag; and with the settings as they
+// are by default, navigator.webdriver is not hidden.
 func TestArgvWithoutOptions(t *testing.T) {
 	t.Parallel()
 	dir := fake(t, "port")
@@ -279,7 +283,7 @@ func TestArgvWithoutOptions(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, a := range recorded(t, dir).Argv {
-		for _, f := range []string{"--window-size", "--user-agent", "--lang"} {
+		for _, f := range []string{"--window-size", "--user-agent", "--lang", "--disable-blink-features"} {
 			if strings.HasPrefix(a, f) {
 				t.Errorf("argv has %q", a)
 			}

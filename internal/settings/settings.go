@@ -3,7 +3,7 @@
 
 // Package settings reads the launcher's settings from its environment. The
 // names and defaults are those of sockpuppetbrowser, which changedetection.io
-// is written for, plus the token and one divbast setting.
+// is written for, plus the token and two divbast settings.
 package settings
 
 import (
@@ -43,6 +43,8 @@ type Settings struct {
 	ScreenW, ScreenH int
 	// Headful runs every Chromium headful, on a virtual display.
 	Headful bool
+	// HideWebdriver makes pages read navigator.webdriver as false.
+	HideWebdriver bool
 	// AllowRestricted lets a browser reach addresses in the IANA
 	// special-purpose ranges.
 	AllowRestricted bool
@@ -79,11 +81,13 @@ func Load(env func(string) string) (Settings, error) {
 		return Settings{}, err
 	}
 	s.Headful = IsTrue(env("CHROME_HEADFUL"))
+	s.HideWebdriver = IsTrue(env("CHROME_HIDE_WEBDRIVER"))
 	return s, nil
 }
 
 // IsTrue is how sockpuppetbrowser reads CHROME_HEADFUL and a connection's
-// headful=: true or 1, in any case; anything else is false.
+// headful=, and how CHROME_HIDE_WEBDRIVER is read: true or 1, in any case;
+// anything else is false.
 func IsTrue(v string) bool {
 	v = strings.ToLower(v)
 	return v == "true" || v == "1"

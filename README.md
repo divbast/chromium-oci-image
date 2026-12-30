@@ -425,8 +425,8 @@ ten connections at once were seen to write there.
 
 The launcher reads these from its environment. The names and defaults
 are sockpuppetbrowser's, so a setup written for it carries over, except
-for the token and the one setting divbast adds,
-`ALLOW_IANA_RESTRICTED_ADDRESSES`.
+for the token and the two settings divbast adds, `CHROME_HIDE_WEBDRIVER`
+and `ALLOW_IANA_RESTRICTED_ADDRESSES`.
 
 | Variable | Default | What it does |
 |---|---|---|
@@ -437,6 +437,7 @@ for the token and the one setting divbast adds,
 | `DROP_EXCESS_CONNECTIONS` | `false` | `true` refuses a connection at once, with 503, when every browser is taken |
 | `CHROME_START_TIMEOUT` | `25` | how many seconds a browser has to start |
 | `CHROME_HEADFUL` | `false` | `true` runs every browser with a window, on a virtual display; see [Windows](#windows) |
+| `CHROME_HIDE_WEBDRIVER` | `false` | `true` makes pages read `navigator.webdriver` as false, in every browser; see [Automation signs](#automation-signs) |
 | `SCREEN_WIDTH`, `SCREEN_HEIGHT` | none | the window size, in pixels, for a connection that asks for none; set both or neither, each up to 16384 |
 | `ALLOW_IANA_RESTRICTED_ADDRESSES` | `false` | `true` lets pages reach addresses that are not on the public internet; see [Local pages](#local-pages) |
 
@@ -479,6 +480,16 @@ stops with it. The display takes no network connections: it listens on
 no TCP port and no abstract socket, only on its socket file in `/tmp`,
 and it lets in only that browser. Some sites treat a browser without a
 window differently; otherwise there is no need for one.
+
+### Automation signs
+
+A page can read `navigator.webdriver`. It is true in this image's
+browsers, which tells the page that a program controls the browser. With
+`CHROME_HIDE_WEBDRIVER=true`, every browser starts with
+`--disable-blink-features=AutomationControlled`, and pages read false.
+This hides that one value only. A browser without a window still calls
+itself `HeadlessChrome` in its user agent; set `CHROME_HEADFUL=true` to
+change that. Sites can find automation in other ways too.
 
 ### Proxies
 
@@ -667,6 +678,10 @@ ways:
 - A connection may set only the options in [Connections](#connections).
   sockpuppetbrowser passes any `--` option in the URL to Chrome as a
   command-line switch.
+- `navigator.webdriver` is hidden only with `CHROME_HIDE_WEBDRIVER=true`.
+  sockpuppetbrowser always passes
+  `--disable-blink-features=AutomationControlled` to a browser without a
+  window.
 - Pages cannot reach addresses off the public internet unless you allow
   them, as changedetection.io's own check works.
 - There is no statistics page; the status endpoint is for the health
@@ -788,6 +803,9 @@ reads `/proc` for what only the inside can see.
     each page as Playwright's connect_over_cdp does, or as pyppeteer
     does, without compression. It opens a page, loads a test page,
     takes a screenshot of the whole page and runs JavaScript in it
+  - `TestHideWebdriver`: with `CHROME_HIDE_WEBDRIVER=true`, a page reads
+    `navigator.webdriver` as false; `TestPyppeteerStyleSession` checks
+    that it reads true without it
   - `TestOptionRefused` and `TestBadValueRefused`: an option the
     launcher does not take, or a value out of range, is refused with
     400. The answer and the one log line name the option, never its
