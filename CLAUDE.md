@@ -234,7 +234,7 @@ Docker's signature on each before anything is built:
   find only the runtime's `ca-certificates` asking for `openssl`. Each
   package's files are listed in `/lists`, for `prune`
 - **`prune`** builds fontconfig's cache in the full tree, then runs
-  `build/prune.sh`: it keeps Chromium's two packages, Xvfb,
+  ci's `prune`: it keeps Chromium's two packages, Xvfb,
   `x11-xkb-utils` and the data packages the Containerfile names, and
   every package that ships a library an ELF file of a kept package
   loads, as the runtime's loader finds it in a chroot, and deletes the
@@ -257,9 +257,9 @@ Docker's signature on each before anything is built:
   command is exactly the server's, and runs `xkbcomp` itself, with an
   empty environment; every other `execl` fails with EACCES. It is no package's file, so `prune`
   never sees it: `libcheck` adds it to the tree before it traces
-- **`libcheck`** traces every ELF file with the runtime's loader in a
-  chroot of the image's tree, fails on any setuid or setgid file or
-  directory in the image, fails when Xvfb no longer imports `execl`
+- **`libcheck`** runs ci's `libcheck`, which traces every ELF file with the
+  runtime's loader in a chroot of the image's tree and fails on any setuid
+  or setgid file or directory in the image, then fails when Xvfb no longer imports `execl`
   (`build/check-execl.sh`), since the keymap library would then be
   passed by, and holds `chromium --version` to the
   `chromium` package's version. The image takes the tree from here alone
@@ -272,13 +272,11 @@ Docker's signature on each before anything is built:
   port 3000, and a `HEALTHCHECK` of `divbast-chromium health`, which asks
   the status endpoint on `127.0.0.1:3001`
 
-`closure.sh`, `prune.sh`, `xkbexec.sh`, `check-hardening.sh` and
+`closure.sh`, `xkbexec.sh`, `check-hardening.sh` and
 `check-execl.sh` are build-stage checks under "Code quality"'s rules: `build/closure_test.go`
-and `build/prune_test.go` run the first two against fixture trees,
-`prune.sh` through a stub loader, `build/testdata/trace.sh`, and see each
-way each can fail fail; one also runs `prune.sh`'s own trace through stub
-`readelf` and `chroot` (`build/testdata/stubs/`), with far more output
-after a NEEDED entry than a pipe holds. A check never matches with
+runs the first against fixture trees, and sees each way it can fail fail.
+`prune` and `libcheck` are divbast/ci's, in its `share/closure/`, with
+their test: a fix to either is made there. A check never matches with
 `grep -q` or `head` at the end of a pipe: under `pipefail`, the writer
 they stop reading from fails the pipeline at random, so the output is
 read whole first. `build/xkbexec_test.go` runs the command parser
