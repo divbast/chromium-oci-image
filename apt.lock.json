@@ -62,7 +62,7 @@
         {"package": "xserver-common=2:21.1.16-1.3+deb13u4+dhi2", "sha256": "0b8181b9e33c1a3103c9f1aa3e29a492169d9a3f0c078218ff905226044c3c35"},
         {"package": "xvfb=2:21.1.16-1.3+deb13u4+dhi2", "sha256": "f0104f4741132de82682bb03674957e79b76cf7e6c981f766bf144a7805f81e0"}
       ],
-      "inputs": "sha256:d679e9adf3631b5dadf2dfb65facfbac938d166d9d65afca29714971d2edabc6"
+      "inputs": "sha256:972508261d2074ba672a61bd9cb0dd125d07dcae95229e6b5c39cf71bb56f633"
     }
   }
 }
