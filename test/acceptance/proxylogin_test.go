@@ -53,12 +53,13 @@ func TestProxyLogin(t *testing.T) {
 		}
 	}
 	checks := harness.NewChecks(t)
-	took := linesOf(t, l.fixtureC, "fixture: the ")
-	for _, want := range []string{
+	wants := []string{
 		"the http-login proxy asked for a login for site.example",
 		"the http-login proxy took GET site.example",
 		"the socks5-login proxy took CONNECT site.example:80",
-	} {
+	}
+	took := linesOf(t, l.fixtureC, "fixture: the ", 0, wants...)
+	for _, want := range wants {
 		checks.True("the fixture logged: "+want, anyHolds(took, want), fmt.Sprintf("%q", took))
 	}
 	checks.True("the SOCKS5 proxy never saw a wrong login", !anyHolds(took, "a wrong user name or password"), fmt.Sprintf("%q", took))

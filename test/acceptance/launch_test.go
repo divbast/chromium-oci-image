@@ -4,11 +4,14 @@
 package acceptance
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"maps"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -165,25 +168,44 @@ func (l *launched) session(t *testing.T, style, query string, steps ...string) {
 	harness.RunAppRecords(t, l.p, "session", append([]string{testToken, style, query}, steps...)...)
 }
 
-// logLines is the launcher's own log lines that start with prefix,
-// after "divbast-chromium: ".
-func (l *launched) logLines(t *testing.T, prefix string) []string {
+// logWithin is how long linesOf waits for the lines a check expects.
+const logWithin = 5 * time.Second
+
+// logLines is linesOf for the launcher's own log lines, whose prefix
+// comes after "divbast-chromium: ".
+func (l *launched) logLines(t *testing.T, prefix string, n int, wants ...string) []string {
 	t.Helper()
-	return linesOf(t, l.c, "divbast-chromium: "+prefix)
+	return linesOf(t, l.c, "divbast-chromium: "+prefix, n, wants...)
 }
 
-// linesOf is c's log lines that start with prefix.
-func linesOf(t *testing.T, c *harness.Container, prefix string) []string {
+// linesOf is c's log lines that start with prefix. The engine puts what a
+// container writes into its log a moment later, so it reads the log again
+// until there are at least n of them and each of wants is in one, for up
+// to logWithin, then returns what there is, for the caller to check. With
+// n zero and no wants, as for a check that expects no line, it reads once.
+func linesOf(t *testing.T, c *harness.Container, prefix string, n int, wants ...string) []string {
 	t.Helper()
-	logs, err := c.Logs(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
+	ctx := t.Context()
 	var lines []string
-	for line := range strings.Lines(logs) {
-		if strings.HasPrefix(line, prefix) {
-			lines = append(lines, strings.TrimSuffix(line, "\n"))
+	notYet := harness.NotYet(errors.New("not logged yet"))
+	err := harness.Poll(ctx, logWithin, 100*time.Millisecond, func(context.Context) error {
+		logs, err := c.Logs(ctx)
+		if err != nil {
+			return err
 		}
+		lines = nil
+		for line := range strings.Lines(logs) {
+			if strings.HasPrefix(line, prefix) {
+				lines = append(lines, strings.TrimSuffix(line, "\n"))
+			}
+		}
+		if len(lines) < n || slices.ContainsFunc(wants, func(w string) bool { return !anyHolds(lines, w) }) {
+			return notYet
+		}
+		return nil
+	})
+	if err != nil && !errors.Is(err, notYet) {
+		t.Fatal(err)
 	}
 	return lines
 }

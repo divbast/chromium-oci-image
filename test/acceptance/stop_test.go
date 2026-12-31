@@ -52,7 +52,7 @@ func TestSIGTERMWithOpenSessions(t *testing.T) {
 	checks := harness.NewChecks(t)
 	harness.Equal(checks, "the launcher exits 0 on SIGTERM with sessions open", 0, code)
 	checks.True("it stops within "+stopBound.String(), took <= stopBound, took.String())
-	harness.Equal(checks, "it never says stopping took too long", 0, len(l.logLines(t, "stopping took longer")))
+	harness.Equal(checks, "it never says stopping took too long", 0, len(l.logLines(t, "stopping took longer", 0)))
 }
 
 // failuresBeforeUnhealthy is how many browser starts in a row must fail
@@ -101,7 +101,7 @@ func TestHealthFailureLines(t *testing.T) {
 	l.handshake(t, tokenQuery(""), 502, "The browser could not be started.")
 	health(l.c, "after 3 browsers in a row could not start", 1,
 		"divbast-chromium: unhealthy: the last 3 Chromium starts failed: the container's log says why")
-	checks.True("the log says why, once for each", len(l.logLines(t, "refused a connection from 127.0.0.1: its browser could not be started: ")) == failuresBeforeUnhealthy, "")
+	checks.True("the log says why, once for each", len(l.logLines(t, "refused a connection from 127.0.0.1: its browser could not be started: ", failuresBeforeUnhealthy)) == failuresBeforeUnhealthy, "")
 }
 
 // TestTimeoutEndsSession connects with timeout=10000 and opens a page:
@@ -116,7 +116,7 @@ func TestTimeoutEndsSession(t *testing.T) {
 	// host: the ended step waits up to a minute for the close
 	l.session(t, "playwright", "timeout=10000", "page",
 		"ended:1000|the connection's timeout of 10000 ms passed", "gone")
-	lines := l.logLines(t, "closed a connection from ")
+	lines := l.logLines(t, "closed a connection from ", 1)
 	harness.NewChecks(t).True("one log line says the timeout ended the connection",
 		len(lines) == 1 && anyHolds(lines, "its timeout of 10000 ms passed"), fmt.Sprintf("%q", lines))
 }

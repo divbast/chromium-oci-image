@@ -36,7 +36,7 @@ func TestQueue(t *testing.T) {
 	t.Parallel()
 	l := launch(t, launchSpec{env: oneSlot})
 	harness.RunAppRecords(t, l.p, "limits", testToken, "queue")
-	harness.Equal(harness.NewChecks(t), "no connection is refused", 0, len(l.logLines(t, "refused a connection")))
+	harness.Equal(harness.NewChecks(t), "no connection is refused", 0, len(l.logLines(t, "refused a connection", 0)))
 }
 
 // TestQueueTimeout: with one slot and CONNECTION_QUEUE_TIMEOUT=2, a
@@ -46,7 +46,7 @@ func TestQueueTimeout(t *testing.T) {
 	t.Parallel()
 	l := launch(t, launchSpec{env: with(oneSlot, "CONNECTION_QUEUE_TIMEOUT", "2")})
 	harness.RunAppRecords(t, l.p, "limits", testToken, "refuse", "2")
-	lines := l.logLines(t, "refused a connection")
+	lines := l.logLines(t, "refused a connection", 1)
 	harness.NewChecks(t).True("the refusal is logged once", len(lines) == 1 && anyHolds(lines, busyLine), fmt.Sprintf("%q", lines))
 }
 
@@ -57,7 +57,7 @@ func TestDropExcess(t *testing.T) {
 	t.Parallel()
 	l := launch(t, launchSpec{env: with(oneSlot, "DROP_EXCESS_CONNECTIONS", "true", "CONNECTION_QUEUE_TIMEOUT", "60")})
 	harness.RunAppRecords(t, l.p, "limits", testToken, "refuse", "0")
-	lines := l.logLines(t, "refused a connection")
+	lines := l.logLines(t, "refused a connection", 1)
 	harness.NewChecks(t).True("the refusal is logged once", len(lines) == 1 && anyHolds(lines, busyLine), fmt.Sprintf("%q", lines))
 }
 
@@ -81,7 +81,7 @@ func TestCrashedBrowserLeavesNothing(t *testing.T) {
 	harness.RunAppRecords(t, l.p, "mkfile", "other")
 	wg.Wait()
 	harness.RunAppRecords(t, l.p, "leftovers", "30")
-	lines := l.logLines(t, "the browser for a connection from ")
+	lines := l.logLines(t, "the browser for a connection from ", 1)
 	harness.NewChecks(t).True("one plain log line says the crashed browser ended on its own",
 		len(lines) == 1 && anyHolds(lines, "the browser for a connection from 127.0.0.1 ended on its own"), fmt.Sprintf("%q", lines))
 }
