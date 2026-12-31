@@ -34,6 +34,10 @@ func refusedLine(host string) string {
 	return "refused a connection to " + host + ": it resolves only to addresses that are not on the public internet"
 }
 
+// proxyOffInternet is in the log line for a handshake refused over the
+// connection URL's proxy.
+const proxyOffInternet = "its proxy server is not on the public internet"
+
 // TestPrivateAddressRefused has a page reach for addresses off the public
 // internet, each through the egress filter, with
 // ALLOW_IANA_RESTRICTED_ADDRESSES unset: loopback directly, by a name
@@ -61,13 +65,14 @@ func TestPrivateAddressRefused(t *testing.T) {
 		"private:0")
 	l.handshake(t, tokenQuery("--proxy-server="+url.QueryEscape("http://127.0.0.1:3128")), http.StatusBadRequest, bodyProxy)
 
-	lines := l.logLines(t, "refused a connection to ")
+	lines := l.logLines(t, "refused a connection to ", 0,
+		refusedLine("127.0.0.1"), refusedLine("localhost"), refusedLine(privateNet), refusedLine(metadata))
 	checks := harness.NewChecks(t)
 	for _, host := range []string{"127.0.0.1", "localhost", privateNet, metadata} {
 		checks.True("the filter logs its refusal of "+host, anyHolds(lines, refusedLine(host)), fmt.Sprintf("%q", lines))
 	}
 	checks.True("the handshake's refusal of the URL's proxy is logged",
-		anyHolds(l.logLines(t, "refused a connection from "), "its proxy server is not on the public internet"), "")
+		anyHolds(l.logLines(t, "refused a connection from ", 0, proxyOffInternet), proxyOffInternet), "")
 }
 
 // TestAllowRestrictedLetsThrough is the same with
@@ -89,7 +94,7 @@ func TestAllowRestrictedLetsThrough(t *testing.T) {
 		// The private listener answers a proxy's request as it answers any
 		"context:http://"+private, "goto:http://site.example/", "title:"+privateTitle,
 		"private:more")
-	lines := l.logLines(t, "refused a connection to ")
+	lines := l.logLines(t, "refused a connection to ", 0)
 	harness.Equal(harness.NewChecks(t), "the filter refuses nothing", 0, len(lines))
 }
 
@@ -119,14 +124,21 @@ func throughProxy(kind string) []string {
 // by address and by name, as forwarded to them.
 func tookLoopback(t *testing.T, checks *harness.Checks, l *launched) {
 	t.Helper()
-	took := linesOf(t, l.fixtureC, "fixture: the ")
-	for _, want := range []string{
+	wants := []string{
 		"the http proxy took GET 127.0.0.1:", "the http proxy took GET localhost:",
 		"the socks5 proxy took CONNECT 127.0.0.1:", "the socks5 proxy took CONNECT localhost:",
-	} {
+	}
+	took := linesOf(t, l.fixtureC, "fixture: the ", 0, wants...)
+	for _, want := range wants {
 		checks.True("loopback is forwarded: "+want, anyHolds(took, want), fmt.Sprintf("%q", took))
 	}
 }
+
+// The fixture's lines for the public name its proxies took.
+const (
+	httpTookSite  = "the http proxy took GET site.example"
+	socksTookSite = "the socks5 proxy took CONNECT site.example:80"
+)
 
 // TestChainedProxyByURL names the fixture's HTTP proxy, then its SOCKS5
 // proxy, in the connection's URL: a public name and a private network's
@@ -150,13 +162,14 @@ func TestChainedProxyByURL(t *testing.T) {
 			"private:0")
 	}
 	checks := harness.NewChecks(t)
-	refused := l.logLines(t, "refused a connection to ")
+	refused := l.logLines(t, "refused a connection to ", 0,
+		refusedLine("127.0.0.1"), refusedLine("localhost"), refusedLine(metadata))
 	for _, host := range []string{"127.0.0.1", "localhost", metadata} {
 		checks.True("the filter refuses "+host+", sent past the proxy", anyHolds(refused, refusedLine(host)), fmt.Sprintf("%q", refused))
 	}
-	took := linesOf(t, l.fixtureC, "fixture: the ")
-	checks.True("the HTTP proxy took the requests", anyHolds(took, "the http proxy took GET site.example"), fmt.Sprintf("%q", took))
-	checks.True("the SOCKS5 proxy took the requests", anyHolds(took, "the socks5 proxy took CONNECT site.example:80"), fmt.Sprintf("%q", took))
+	took := linesOf(t, l.fixtureC, "fixture: the ", 0, httpTookSite, socksTookSite)
+	checks.True("the HTTP proxy took the requests", anyHolds(took, httpTookSite), fmt.Sprintf("%q", took))
+	checks.True("the SOCKS5 proxy took the requests", anyHolds(took, socksTookSite), fmt.Sprintf("%q", took))
 	for _, host := range []string{"127.0.0.1", "localhost", metadata} {
 		checks.True("no proxy took "+host, !anyHolds(took, "proxy took GET "+host) && !anyHolds(took, "proxy took CONNECT "+host),
 			fmt.Sprintf("%q", took))
@@ -184,10 +197,11 @@ func TestChainedProxyByCDP(t *testing.T) {
 		"goto:http://localhost:"+privatePort+"/",
 		"private:0")...)
 	checks := harness.NewChecks(t)
-	checks.True("the bypassed loopback is refused by the filter", anyHolds(l.logLines(t, "refused a connection to "), refusedLine("localhost")), "")
+	checks.True("the bypassed loopback is refused by the filter", anyHolds(l.logLines(t, "refused a connection to ", 0, refusedLine("localhost")), refusedLine("localhost")), "")
 	tookLoopback(t, checks, l)
-	took := linesOf(t, l.fixtureC, "fixture: the ")
-	checks.True("the bypassed fixture is reached direct", anyHolds(took, "the page server took GET /"), fmt.Sprintf("%q", took))
-	checks.True("the HTTP proxy took the requests", anyHolds(took, "the http proxy took GET site.example"), fmt.Sprintf("%q", took))
-	checks.True("the SOCKS5 proxy took the requests", anyHolds(took, "the socks5 proxy took CONNECT site.example:80"), fmt.Sprintf("%q", took))
+	const direct = "the page server took GET /"
+	took := linesOf(t, l.fixtureC, "fixture: the ", 0, direct, httpTookSite, socksTookSite)
+	checks.True("the bypassed fixture is reached direct", anyHolds(took, direct), fmt.Sprintf("%q", took))
+	checks.True("the HTTP proxy took the requests", anyHolds(took, httpTookSite), fmt.Sprintf("%q", took))
+	checks.True("the SOCKS5 proxy took the requests", anyHolds(took, socksTookSite), fmt.Sprintf("%q", took))
 }

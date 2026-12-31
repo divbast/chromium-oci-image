@@ -24,6 +24,6 @@ func TestNoUDPLeavesSession(t *testing.T) {
 			l.session(t, style, query, "page", "goto:"+l.fixtureURL("/webrtc"), "wait:6", "titled:webrtc done")
 		}
 	}
-	took := linesOf(t, l.fixtureC, "fixture: the udp listener took ")
+	took := linesOf(t, l.fixtureC, "fixture: the udp listener took ", 0)
 	harness.NewChecks(t).True("no datagram reaches the fixture's UDP listener", len(took) == 0, fmt.Sprintf("%q", took))
 }

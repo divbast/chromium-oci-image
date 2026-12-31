@@ -32,7 +32,7 @@ func TestPlaywrightStyleSession(t *testing.T) {
 	l.session(t, "playwright", "-", "deflate:yes", "page", "headless",
 		"goto:"+l.fixtureURL("/"), "title:"+fixtureTitle, "shot")
 	// The line noBrowserStarted looks for is there when a browser starts
-	harness.Equal(harness.NewChecks(t), "the one browser wrote its DevTools line", 1, len(linesOf(t, l.c, devToolsLine)))
+	harness.Equal(harness.NewChecks(t), "the one browser wrote its DevTools line", 1, len(linesOf(t, l.c, devToolsLine, 1)))
 }
 
 // TestPyppeteerStyleSession is the same as pyppeteer's connect does it:
@@ -93,7 +93,7 @@ const devToolsLine = "DevTools listening on ws://127.0.0.1:"
 // again leaves no process or profile, but leaves that line.
 func (l *launched) noBrowserStarted(t *testing.T) {
 	t.Helper()
-	harness.Equal(harness.NewChecks(t), "no browser started", 0, len(linesOf(t, l.c, devToolsLine)))
+	harness.Equal(harness.NewChecks(t), "no browser started", 0, len(linesOf(t, l.c, devToolsLine, 0)))
 }
 
 // TestOptionRefused connects with options off the allowed list: each is
@@ -107,7 +107,8 @@ func TestOptionRefused(t *testing.T) {
 		l.handshake(t, tokenQuery(url.QueryEscape(opt)+"="+value), http.StatusBadRequest, `an option "`+opt+`" is not allowed`)
 	}
 	l.noBrowserStarted(t)
-	lines := l.logLines(t, "refused a connection")
+	// One line for each of the five options
+	lines := l.logLines(t, "refused a connection", 5)
 	checks := harness.NewChecks(t)
 	for _, opt := range []string{"--no-sandbox", "--disable-web-security", "--remote-debugging-address", "log-cdp", "--user-data-dir"} {
 		checks.True("one log line names "+opt, anyHolds(lines, `an option "`+opt+`" is not allowed`), fmt.Sprintf("%q", lines))
@@ -132,7 +133,7 @@ func TestBadValueRefused(t *testing.T) {
 			`the option "`+b.option+`" is not valid`)
 	}
 	l.noBrowserStarted(t)
-	lines := l.logLines(t, "refused a connection")
+	lines := l.logLines(t, "refused a connection", len(bad))
 	checks := harness.NewChecks(t)
 	for _, b := range bad {
 		checks.True("one log line names "+b.option, anyHolds(lines, `the option "`+b.option+`" is not valid`), fmt.Sprintf("%q", lines))
@@ -148,7 +149,7 @@ func TestTokenMissing(t *testing.T) {
 	l.handshake(t, "", http.StatusUnauthorized, bodyToken)
 	l.handshake(t, "--lang=de-DE", http.StatusUnauthorized, bodyToken)
 	l.noBrowserStarted(t)
-	lines := l.logLines(t, "refused a connection")
+	lines := l.logLines(t, "refused a connection", 2)
 	checks := harness.NewChecks(t)
 	harness.Equal(checks, "a log line for each refusal", 2, len(lines))
 	checks.True("each says the token is missing or wrong",
@@ -171,12 +172,14 @@ func TestTokenWrong(t *testing.T) {
 		l.handshake(t, q, http.StatusUnauthorized, bodyToken)
 	}
 	l.noBrowserStarted(t)
+	// Waited for first, so that the log read below holds every refusal
+	refusals := l.logLines(t, "refused a connection", 3)
 	logs, err := l.c.Logs(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	checks := harness.NewChecks(t)
-	harness.Equal(checks, "a log line for each refusal", 3, len(l.logLines(t, "refused a connection")))
+	harness.Equal(checks, "a log line for each refusal", 3, len(refusals))
 	checks.True("no log line holds the wrong token", !strings.Contains(logs, wrong), "")
 	checks.True("no log line holds the token", !strings.Contains(logs, testToken), "")
 }
