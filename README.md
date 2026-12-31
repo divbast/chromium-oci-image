@@ -491,6 +491,15 @@ This hides that one value only. A browser without a window still calls
 itself `HeadlessChrome` in its user agent; set `CHROME_HEADFUL=true` to
 change that. Sites can find automation in other ways too.
 
+### WebGL
+
+WebGL does not work in this image, with or without a window: a page that
+asks for a `webgl` or `webgl2` context gets `null`. Without a GPU,
+Chromium offers WebGL only when it is started with
+`--enable-unsafe-swiftshader`, which lowers its security, and this image
+does not use that switch. Pages, 2D canvases and screenshots do not need
+WebGL.
+
 ### Proxies
 
 A client can send its pages through a proxy in two ways:
@@ -740,16 +749,15 @@ container. The image leaves these out:
 - GTK 3 and its icon themes. Chromium does not need GTK, with or
   without a window: under Xvfb it draws its window and toolbar itself
 - Mesa's OpenGL drivers and LLVM, which they need: Chromium draws pages
-  with its own software renderer, SwiftShader, which it ships, and its
-  screenshots and WebGL are the same with or without Mesa. GBM's GPU
-  driver file goes with them
+  on the CPU, without OpenGL, and its screenshots are the same with or
+  without Mesa. GBM's GPU driver file goes with them
 - Kerberos's SPAKE login plugin, and the OpenSSL library only it loads
 - the two keyboard viewers in Xvfb's keyboard tools, and the old X
   toolkit libraries only they load
 - fontconfig's command-line tools: the font cache is built when the image
   is built
-- the Wayland client libraries, the Vulkan loader (Chromium ships its
-  own) and the other libraries nothing in the image loads
+- the Wayland client libraries, the Vulkan loader and the other
+  libraries no program in the image links to
 
 ## How the profile is made
 
