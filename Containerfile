@@ -115,9 +115,9 @@ RUN apt-locked download closure /tmp/debs; \
 # dictionary, X11's locale data, and the accessibility bus's settings.
 # Four files of kept packages are deleted, so what they alone load does
 # not ship: GBM's GPU driver, which loads Mesa and LLVM, while Chromium
-# draws with no GPU, through SwiftShader, which it ships, and its
-# screenshots and WebGL are the same without Mesa; Kerberos's SPAKE
-# plugin, which loads OpenSSL; and xkb-utils' two X toolkit viewers.
+# draws pages on the CPU, and its screenshots are the same without Mesa;
+# Kerberos's SPAKE plugin, which loads OpenSSL; and xkb-utils' two X
+# toolkit viewers.
 # fontconfig's cache is built first, in the full tree, with fontconfig's
 # own fc-cache, which does not ship. A file the runtime has too is left
 # to the runtime when the two are the same bytes, as debconf's apt
