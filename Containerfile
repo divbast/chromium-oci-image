@@ -99,7 +99,7 @@ RUN apt-locked download closure /tmp/debs; \
     rm -rf /out/usr/share/man /out/usr/share/lintian /out/usr/share/bug /tmp/status /tmp/check /tmp/problems /tmp/allowed /tmp/ctl /tmp/debs /var/lib/apt/lists/*; \
     echo "$(find /out/var/lib/dpkg/status.d -type f ! -name '*.md5sums' | wc -l) packages in all"
 
-# Only the packages the image uses ship: prune.sh keeps Chromium's two
+# Only the packages the image uses ship: ci's prune keeps Chromium's two
 # packages, Xvfb and xkbcomp's package, the data those read at run time,
 # below, and every package that ships a library an ELF file of a kept
 # package loads, traced by the runtime's own loader in a chroot of the
@@ -127,7 +127,9 @@ RUN apt-locked download closure /tmp/debs; \
 FROM closure AS prune
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 COPY --from=runtime / /check/
-COPY build/prune.sh /usr/local/bin/prune
+# divbast-ci is the named build context ci's builds pass, which hadolint cannot know
+# hadolint ignore=DL3022
+COPY --from=divbast-ci share/closure/prune share/closure/libcheck /usr/local/bin/
 RUN while read -r f; do \
         if [[ -f "/check/${f}" && ! -L "/check/${f}" && -f "/out/${f}" && ! -L "/out/${f}" ]] \
             && cmp -s "/check/${f}" "/out/${f}"; then \
@@ -139,7 +141,6 @@ RUN while read -r f; do \
         fi; \
     done < <(find /out ! -type d -printf '%P\n'); \
     cp -a /out/. /check/; \
-    cp /usr/bin/env /check/tmp/env; \
     chroot /check /usr/bin/fc-cache -s; \
     install -d /out/var/cache; \
     cp -a /check/var/cache/fontconfig /out/var/cache/fontconfig; \
@@ -183,36 +184,7 @@ COPY --from=xkbexec /out/ /out/
 COPY build/check-execl.sh /usr/local/bin/check-execl
 RUN cp -a /out/. /check/; \
     check-execl /check/usr/bin/Xvfb; \
-    cp /usr/bin/env /check/tmp/env; \
-    interp=$(readelf -lW /check/usr/lib/chromium/chromium | sed -n 's/.*Requesting program interpreter: \(.*\)\]$/\1/p'); \
-    machine=$(readelf -h /check/usr/lib/chromium/chromium | sed -n 's/^ *Machine: *//p'); \
-    printf '\177ELF' >/tmp/elf; \
-    files=0; \
-    : >/tmp/missing; \
-    while IFS= read -r -d '' f; do \
-        cmp -s -n 4 "/check/${f}" /tmp/elf || continue; \
-        [[ "$(readelf -h "/check/${f}" | sed -n 's/^ *Machine: *//p')" == "${machine}" ]] || continue; \
-        dynamic=$(readelf -d "/check/${f}" 2>/dev/null || true); \
-        [[ "${dynamic}" == *"(NEEDED)"* ]] || continue; \
-        files=$((files + 1)); \
-        if ! chroot /check /tmp/env LD_TRACE_LOADED_OBJECTS=1 "${interp}" "/${f}" >/tmp/list 2>&1; then \
-            echo "/${f}: the loader failed on it" >>/tmp/missing; \
-            sed "s|^|/${f}: |" /tmp/list >>/tmp/missing; \
-        fi; \
-        grep 'not found' /tmp/list | sed "s|^|/${f}: |" >>/tmp/missing || true; \
-    done < <(find /out -type f -printf '%P\0'); \
-    if [[ -s /tmp/missing ]]; then \
-        sort -u /tmp/missing >&2; \
-        echo "ERROR: these files need libraries the image does not ship" >&2; \
-        exit 1; \
-    fi; \
-    echo "${files} ELF files find every library they need"; \
-    find /check -xdev ! -type l -perm /6000 -printf '/%P\n' >/tmp/setid; \
-    if [[ -s /tmp/setid ]]; then \
-        sed 's/^/ERROR: setuid or setgid: /' /tmp/setid >&2; \
-        echo "ERROR: the image would hold a setuid or setgid file or directory" >&2; \
-        exit 1; \
-    fi; \
+    libcheck /check /out; \
     want=$(sed -n 's/^Version: \(.*\)-[^-]*$/\1/p' /out/var/lib/dpkg/status.d/chromium); \
     got=$(chroot /check /usr/lib/chromium/chromium --version); \
     echo "${got}"; \
@@ -220,7 +192,7 @@ RUN cp -a /out/. /check/; \
         echo "ERROR: chromium --version says ${got}, not the chromium package's ${want}" >&2; \
         exit 1; \
     fi; \
-    rm -rf /check /tmp/elf /tmp/list /tmp/missing /tmp/setid
+    rm -rf /check
 
 # divbast-chromium, the image's PID 1, from this repository's Go code,
 # static, with the seccomp profile built into it, so that its

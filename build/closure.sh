@@ -7,7 +7,7 @@
 # installed them there, for an image whose base lists its own packages in
 # the directory BASE, as DHI's images do in /var/lib/dpkg/status.d, and
 # write the paths each package's files were copied to, one a line, to
-# LISTS/<name>, which prune.sh reads.
+# LISTS/<name>, which ci's prune reads.
 #
 # Each package's entry is SOURCE/var/lib/dpkg/status.d/<name>, and the
 # packages it needs are those its Pre-Depends and Depends name. Of a
