@@ -29,7 +29,7 @@ date = "20261231000000"
 # relation is allowed, as the stage's apt-get check allows it.
 [[stage]]
 name = "closure"
-image = "dhi.io/golang:1.27.5-debian13-dev@sha256:0086fc9b82bbd5bc909684fbda23dbdbd7240afbd31ad81a64f6ed8d325968ed"
+image = "dhi.io/golang:1.27.5-debian13-dev@sha256:fd55930bc912d95b622025d9b92fd194423fd4dcd41fe19c76cf23d1b8510313"
 kind = "download"
 status_image = "dhi.io/static:20250419-glibc-debian13@sha256:d0c4f2aa83bcc606bbad05545c3733ae4f78ce3fada63222df6ccecf08c4fb55"
 overlay = { image = "dhi.io/playwright:1.66.1-debian13@sha256:ef2a39da4bc369c22af59d47c35d89c4a23e46dc7d48253302bf20213eb7025c", script = "build/closure.sh", args = ["/overlay", "/runtime/var/lib/dpkg/status.d", "/out", "/lists", "chromium", "chromium-common"] }
